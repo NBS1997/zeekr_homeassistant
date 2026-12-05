@@ -48,6 +48,25 @@ MAX_STALE_UPDATES = 3
 VTM_SETTLE_SECONDS = 30
 VTM_STORAGE_VERSION = 1
 
+# A vehicle-status response carries a Zeekr business code; this one means the
+# account's session was taken over by a login elsewhere (the cloud allows one
+# session per account). When we see it, re-login once to reclaim the session
+# instead of letting every entity drop to unavailable.
+SESSION_BUMPED_CODE = "079021"
+# Don't re-login more than once per this window, so another client that keeps
+# grabbing the same account can't drive us into a tight re-login loop.
+RECLAIM_COOLDOWN_SECONDS = 60.0
+
+
+def _is_session_bumped(err: BaseException) -> bool:
+    """True when a status fetch failed because the session was bumped (079021).
+
+    The library raises a ZeekrException whose message embeds the response block
+    (``Failed to get vehicle status: {'code': '079021', ...}``), so the code is
+    matched in the stringified error rather than on an exception type.
+    """
+    return SESSION_BUMPED_CODE in str(err)
+
 
 def _payload(value, types) -> object | None:
     """Normalise an asyncio.gather() result to its payload, or None.
@@ -205,6 +224,11 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # Count of consecutive failed status polls per VIN, so carry-forward of
         # stale data is bounded (see MAX_STALE_UPDATES).
         self._stale_count: dict[str, int] = {}
+        # Serializes and rate-limits the re-login path so a session bumped by a
+        # login elsewhere (079021) is reclaimed at most once per
+        # RECLAIM_COOLDOWN_SECONDS, even across vehicles polled in parallel.
+        self._reclaim_lock = asyncio.Lock()
+        self._last_reclaim: float = 0.0
         # Last successful payload of each secondary fetch, per VIN, plus the
         # matching consecutive-failure counters. Kept as the raw per-endpoint
         # response rather than a slice of the merged vehicle_data, so carrying a
@@ -281,13 +305,56 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         self._vtm_cache[vin] = cached
         self._vtm_store.async_delay_save(lambda: self._vtm_cache, 1)
 
+    async def _reclaim_session(self) -> None:
+        """Re-login to reclaim a session a login elsewhere bumped (079021).
+
+        Serialized and rate-limited: several vehicles failing in the same poll,
+        or another client repeatedly grabbing the account, trigger at most one
+        re-login per RECLAIM_COOLDOWN_SECONDS. Reclaiming will in turn bump
+        whatever took the session, which is intended — HA takes its session
+        back rather than silently going unavailable.
+        """
+        async with self._reclaim_lock:
+            now = monotonic()
+            if now - self._last_reclaim < RECLAIM_COOLDOWN_SECONDS:
+                # A very recent reclaim already refreshed the shared session;
+                # the caller's retry can reuse it without logging in again.
+                return
+            self._last_reclaim = now
+            _LOGGER.warning(
+                "Session was taken over by a login elsewhere (%s); re-logging "
+                "in to reclaim it",
+                SESSION_BUMPED_CODE,
+            )
+            await self.hass.async_add_executor_job(
+                lambda: self.client.login(relogin=True)
+            )
+
+    async def _fetch_primary_status(self, vehicle: Vehicle) -> dict:
+        """Fetch primary status, reclaiming a bumped session once on 079021.
+
+        The single-session cloud bumps our token whenever the same account logs
+        in elsewhere (the phone app, another HA instance, a diagnostic run), so
+        the next poll fails with 079021. Without recovery every entity goes
+        unavailable until some later poll happens to find the session free. On
+        that specific error we re-login to reclaim the session and retry once;
+        any other error, or a still-failing retry, propagates to the caller's
+        carry-forward/stale handling unchanged.
+        """
+        await self.request_stats.async_inc_request()
+        try:
+            return await self.hass.async_add_executor_job(vehicle.get_status)
+        except Exception as err:
+            if not _is_session_bumped(err):
+                raise
+            await self._reclaim_session()
+            await self.request_stats.async_inc_request()
+            return await self.hass.async_add_executor_job(vehicle.get_status)
+
     async def _async_update_vehicle(self, vehicle: Vehicle) -> tuple[str, dict] | None:
         """Fetch data for a single vehicle."""
         try:
-            await self.request_stats.async_inc_request()
-            vehicle_data = await self.hass.async_add_executor_job(
-                vehicle.get_status
-            )
+            vehicle_data = await self._fetch_primary_status(vehicle)
         except Exception as charge_err:
             # Carry forward the last-known data instead of dropping the vehicle.
             # A failed primary-status fetch (cloud briefly unreachable, or the
