@@ -63,6 +63,26 @@ def _journey_last_duration(data: dict) -> int | None:
     return None
 
 
+def _as_number(value) -> int | float | None:
+    """Convert an API value to a number, treating blanks as missing.
+
+    The API sends most numbers as strings and uses an empty string for fields
+    the vehicle does not report. Home Assistant rejects a non-numeric state on
+    a numeric sensor, so a blank has to become None instead of being passed
+    through. Whole numbers come back as int so that "663" reads as 663 days
+    rather than 663.0.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(number) if number.is_integer() else number
+
+
 def get_tire_position_label(api_position: str, drive_side: str) -> str:
     """
     Map API tire position to display label based on vehicle drive side.
@@ -288,6 +308,87 @@ async def async_setup_entry(
             )
         )
 
+        # Trip 1 distance. The status already carries it next to tripMeter2.
+        # On a car whose first trip meter was never reset it follows the
+        # odometer at 0.1 km resolution.
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "trip_1_distance",
+                "Trip 1 Distance",
+                lambda d: _as_number(
+                    d.get("additionalVehicleStatus", {})
+                    .get("runningStatus", {})
+                    .get("tripMeter1")
+                ),
+                UnitOfLength.KILOMETERS,
+                SensorDeviceClass.DISTANCE,
+                SensorStateClass.TOTAL_INCREASING,
+            )
+        )
+
+        # Service countdown, as shown on the car's maintenance screen.
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "distance_to_service",
+                "Distance to Service",
+                lambda d: _as_number(
+                    d.get("additionalVehicleStatus", {})
+                    .get("maintenanceStatus", {})
+                    .get("distanceToService")
+                ),
+                UnitOfLength.KILOMETERS,
+                SensorDeviceClass.DISTANCE,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "days_to_service",
+                "Days to Service",
+                lambda d: _as_number(
+                    d.get("additionalVehicleStatus", {})
+                    .get("maintenanceStatus", {})
+                    .get("daysToService")
+                ),
+                UnitOfTime.DAYS,
+                SensorDeviceClass.DURATION,
+            )
+        )
+
+        # Speed and altitude as of the last poll. Named "Vehicle Speed" to keep
+        # it apart from the existing "Charge Speed" sensor.
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "vehicle_speed",
+                "Vehicle Speed",
+                lambda d: _as_number(d.get("basicVehicleStatus", {}).get("speed")),
+                UnitOfSpeed.KILOMETERS_PER_HOUR,
+                SensorDeviceClass.SPEED,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "altitude",
+                "Altitude",
+                lambda d: _as_number(
+                    (d.get("basicVehicleStatus", {}).get("position") or {}).get(
+                        "altitude"
+                    )
+                ),
+                UnitOfLength.METERS,
+                SensorDeviceClass.DISTANCE,
+            )
+        )
+
         # Tire Pressures
         drive_side = entry.data.get(CONF_DRIVE_SIDE, DRIVE_SIDE_LHD)
         for tire in ["Driver", "Passenger", "DriverRear", "PassengerRear"]:
@@ -403,6 +504,7 @@ async def async_setup_entry(
         # Status sensors
         entities.append(ZeekrVehicleStatusSensor(coordinator, vin))
         entities.append(ZeekrEngineStatusSensor(coordinator, vin))
+        entities.append(ZeekrGearSensor(coordinator, vin))
 
         # Journey Log sensors
         # Each "last" sensor reads the most recent trip via _latest_journey_trip
@@ -770,6 +872,52 @@ class ZeekrEngineStatusSensor(CoordinatorEntity, SensorEntity):
         if raw is None:
             return None
         return self._STATUS_MAP.get(str(raw).strip().lower(), str(raw))
+
+    @property
+    def device_info(self):
+        return {
+            "identifiers": {(DOMAIN, self.vin)},
+            "name": f"Zeekr {self.vin}",
+            "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrGearSensor(CoordinatorEntity, SensorEntity):
+    """Sensor for the selected gear."""
+
+    _attr_has_entity_name = True
+
+    # drivingBehaviourStatus.gearAutoStatus. All four codes were observed on a
+    # 7X by selecting each gear and polling. The sibling field
+    # transimissionGearPostion stays blank in every gear.
+    _GEAR_MAP = {
+        "0": "Park",
+        "1": "Reverse",
+        "2": "Neutral",
+        "3": "Drive",
+    }
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator)
+        self.vin = vin
+        self._attr_name = "Gear"
+        self._attr_unique_id = f"{vin}_gear"
+        self._attr_icon = "mdi:car-shift-pattern"
+
+    @property
+    def native_value(self):
+        """Return the selected gear, or the raw code if it is not a known one."""
+        raw = (
+            self.coordinator.data.get(self.vin, {})
+            .get("additionalVehicleStatus", {})
+            .get("drivingBehaviourStatus", {})
+            .get("gearAutoStatus")
+        )
+        if raw is None or str(raw).strip() == "":
+            return None
+        code = str(raw).strip()
+        return self._GEAR_MAP.get(code, code)
 
     @property
     def device_info(self):
