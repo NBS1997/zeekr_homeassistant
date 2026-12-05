@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import ZeekrCoordinator
+from .remote import async_remote_control
 
 # Delay before polling after a remote command (seconds)
 COMMAND_POLL_DELAY = 15
@@ -154,9 +155,15 @@ class ZeekrLock(CoordinatorEntity, LockEntity):
             }
 
         if command and service_id and setting:
-            await self.coordinator.async_inc_invoke()
-            await self.hass.async_add_executor_job(
-                vehicle.do_remote_control, command, service_id, setting
+            await async_remote_control(
+                self.hass,
+                self.coordinator,
+                vehicle,
+                command,
+                service_id,
+                setting,
+                action=f"lock {self._attr_name}",
+                failure_message=f"Zeekr did not accept locking {self._attr_name}",
             )
 
             self._update_local_state_optimistically(locked=True)
@@ -218,9 +225,15 @@ class ZeekrLock(CoordinatorEntity, LockEntity):
             }
 
         if command and service_id and setting:
-            await self.coordinator.async_inc_invoke()
-            await self.hass.async_add_executor_job(
-                vehicle.do_remote_control, command, service_id, setting
+            await async_remote_control(
+                self.hass,
+                self.coordinator,
+                vehicle,
+                command,
+                service_id,
+                setting,
+                action=f"unlock {self._attr_name}",
+                failure_message=f"Zeekr did not accept unlocking {self._attr_name}",
             )
 
             self._update_local_state_optimistically(locked=False)

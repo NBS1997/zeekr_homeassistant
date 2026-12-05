@@ -14,6 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN
 from .coordinator import ZeekrCoordinator
 from .entity import ZeekrEntity
+from .remote import async_remote_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,11 +66,17 @@ class ZeekrFlashBlinkersButton(ZeekrEntity, ButtonEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="flash blinkers",
+            failure_message="Zeekr did not accept flash blinkers",
         )
-        _LOGGER.info("Flash blinkers requested for vehicle %s", self.vin)
+        _LOGGER.info("Flash blinkers accepted for vehicle %s", self.vin)
 
 
 class ZeekrHonkFlashButton(ZeekrEntity, ButtonEntity):
@@ -100,11 +107,17 @@ class ZeekrHonkFlashButton(ZeekrEntity, ButtonEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="honk horn and flash blinkers",
+            failure_message="Zeekr did not accept honk and flash",
         )
-        _LOGGER.info("Honk horn and flash blinkers requested for vehicle %s", self.vin)
+        _LOGGER.info("Honk horn and flash blinkers accepted for vehicle %s", self.vin)
 
 
 class ZeekrVentilateWindowsButton(ZeekrEntity, ButtonEntity):
@@ -135,11 +148,17 @@ class ZeekrVentilateWindowsButton(ZeekrEntity, ButtonEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="ventilate windows",
+            failure_message="Zeekr did not accept ventilate windows",
         )
-        _LOGGER.info("Window ventilation requested for vehicle %s", self.vin)
+        _LOGGER.info("Window ventilation accepted for vehicle %s", self.vin)
 
         # Refresh so the window covers pick up the ventilated position
         await self.coordinator.async_request_refresh()
@@ -173,9 +192,15 @@ class ZeekrParkingComfortDisableButton(ZeekrEntity, ButtonEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="disable parking comfort",
+            failure_message="Zeekr did not accept disable parking comfort",
         )
         _LOGGER.info("Parking comfort disabled for vehicle %s", self.vin)
 

@@ -8,12 +8,12 @@ from typing import Any
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import ZeekrCoordinator
+from .remote import async_remote_control
 
 OPTION_OFF = "Off"
 OPTION_LEVEL_1 = "Level 1"
@@ -229,12 +229,16 @@ class ZeekrSeatSelect(CoordinatorEntity[ZeekrCoordinator], SelectEntity):
 
         setting["serviceParameters"] = params
 
-        await self.coordinator.async_inc_invoke()
-        success = await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action=f"set {self._attr_name} to {option}",
+            failure_message=f"Failed to set {self._attr_name} to {option}",
         )
-        if not success:
-            raise HomeAssistantError(f"Failed to set {self._attr_name} to {option}")
 
         # Optimistic update
         self._update_local_state_optimistically(level)
