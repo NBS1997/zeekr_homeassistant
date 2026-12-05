@@ -17,6 +17,7 @@ from .coordinator import (
     VTM_SETTLE_SECONDS,
     ZeekrCoordinator,
 )
+from .remote import async_remote_control
 
 import logging
 _LOGGER = logging.getLogger(__name__)
@@ -150,13 +151,15 @@ class ZeekrRefrigerationBoxEntity(ZeekrEntity):
                 ]
             }
 
-            await self.coordinator.async_inc_invoke()
             try:
-                success = await self.hass.async_add_executor_job(
-                    vehicle.do_remote_control,
+                success = await async_remote_control(
+                    self.hass,
+                    self.coordinator,
+                    vehicle,
                     "start" if next_active else "stop",
                     "ZAJ",
                     command_setting,
+                    action="refrigeration-box command",
                 )
             except Exception as err:
                 raise HomeAssistantError(

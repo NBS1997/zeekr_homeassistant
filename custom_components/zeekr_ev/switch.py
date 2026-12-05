@@ -18,6 +18,7 @@ from .binary_sensor import _ac_vent_running
 from .const import DOMAIN
 from .coordinator import ZeekrCoordinator
 from .entity import ZeekrEntity
+from .remote import async_remote_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -196,9 +197,14 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
             return
 
         if setting:
-            await self.coordinator.async_inc_invoke()
-            success = await self.hass.async_add_executor_job(
-                vehicle.do_remote_control, command, service_id, setting
+            success = await async_remote_control(
+                self.hass,
+                self.coordinator,
+                vehicle,
+                command,
+                service_id,
+                setting,
+                action=f"turn on {self._attr_name}",
             )
             # Only the commands reworked to carry a per-vehicle duration (AC, seats,
             # steering wheel) surface a rejection, so here only the steering wheel
@@ -311,9 +317,14 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
             return
 
         if setting:
-            await self.coordinator.async_inc_invoke()
-            success = await self.hass.async_add_executor_job(
-                vehicle.do_remote_control, command, service_id, setting
+            success = await async_remote_control(
+                self.hass,
+                self.coordinator,
+                vehicle,
+                command,
+                service_id,
+                setting,
+                action=f"turn off {self._attr_name}",
             )
             # See async_turn_on: only the steering wheel raises on rejection (scoped
             # to the duration-carrying commands)
@@ -668,10 +679,15 @@ class ZeekrACVentControl:
         ]
         command = "start" if active else "stop"
 
-        await self.coordinator.async_inc_invoke()
         try:
-            success = await hass.async_add_executor_job(
-                vehicle.do_remote_control, command, "RCC", setting
+            success = await async_remote_control(
+                hass,
+                self.coordinator,
+                vehicle,
+                command,
+                "RCC",
+                setting,
+                action=f"AC vent {command}",
             )
         except Exception as err:
             raise HomeAssistantError(

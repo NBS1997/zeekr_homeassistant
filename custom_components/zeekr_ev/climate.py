@@ -29,6 +29,7 @@ from .const import (
     VTM_HEAT_MIN_TEMP,
 )
 from .coordinator import ZeekrCoordinator
+from .remote import async_remote_control
 from .entity import (
     setup_refrigeration_box_discovery,
     ZeekrRefrigerationBoxEntity,
@@ -153,12 +154,16 @@ class ZeekrClimate(CoordinatorEntity[ZeekrCoordinator], ClimateEntity):
             }
 
         if setting:
-            await self.coordinator.async_inc_invoke()
-            success = await self.hass.async_add_executor_job(
-                vehicle.do_remote_control, command, service_id, setting
+            await async_remote_control(
+                self.hass,
+                self.coordinator,
+                vehicle,
+                command,
+                service_id,
+                setting,
+                action=f"set climate mode to {hvac_mode}",
+                failure_message=f"Failed to set climate mode to {hvac_mode}",
             )
-            if not success:
-                raise HomeAssistantError(f"Failed to set climate mode to {hvac_mode}")
 
             # Optimistic update
             self._update_local_state_optimistically(hvac_mode)

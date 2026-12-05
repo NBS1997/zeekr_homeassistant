@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import ZeekrCoordinator
+from .remote import async_remote_control
 
 
 async def async_setup_entry(
@@ -92,9 +93,15 @@ class ZeekrFrontHood(CoordinatorEntity, CoverEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="open front hood",
+            failure_message="Zeekr did not accept opening the front hood",
         )
         # No optimistic update; the reported state comes from the car
         await self.coordinator.async_request_refresh()
@@ -175,9 +182,15 @@ class ZeekrSunshade(CoordinatorEntity, CoverEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="open sunshade",
+            failure_message="Zeekr did not accept opening the sunshade",
         )
         self._update_local_state_optimistically(is_open=True)
         self.async_write_ha_state()
@@ -200,9 +213,15 @@ class ZeekrSunshade(CoordinatorEntity, CoverEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="close sunshade",
+            failure_message="Zeekr did not accept closing the sunshade",
         )
         self._update_local_state_optimistically(is_open=False)
         self.async_write_ha_state()
@@ -310,9 +329,15 @@ class ZeekrWindows(CoordinatorEntity, CoverEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="open all windows",
+            failure_message="Zeekr did not accept opening the windows",
         )
         self._update_local_state_optimistically(is_open=True)
         self.async_write_ha_state()
@@ -335,9 +360,15 @@ class ZeekrWindows(CoordinatorEntity, CoverEntity):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action="close all windows",
+            failure_message="Zeekr did not accept closing the windows",
         )
         self._update_local_state_optimistically(is_open=False)
         self.async_write_ha_state()

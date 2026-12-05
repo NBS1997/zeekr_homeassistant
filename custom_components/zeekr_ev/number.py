@@ -21,6 +21,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, VTM_MAX_DURATION, VTM_MIN_DURATION
 from .coordinator import ZeekrCoordinator
+from .remote import async_remote_control
 from .entity import (
     setup_refrigeration_box_discovery,
     ZeekrEntity,
@@ -259,9 +260,15 @@ class ZeekrChargingLimitNumber(ZeekrEntity, RestoreNumber):
             ]
         }
 
-        await self.coordinator.async_inc_invoke()
-        await self.hass.async_add_executor_job(
-            vehicle.do_remote_control, command, service_id, setting
+        await async_remote_control(
+            self.hass,
+            self.coordinator,
+            vehicle,
+            command,
+            service_id,
+            setting,
+            action=f"set charging limit to {value:g}%",
+            failure_message=f"Zeekr did not accept charging limit {value:g}%",
         )
 
         # Reflect the new target immediately (native_value prefers the
