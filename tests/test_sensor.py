@@ -522,3 +522,194 @@ async def test_should_create_12v_battery_voltage_sensor_when_status_reports_it(
     sensor = next(e for e in added if getattr(e, "key", None) == "aux_battery_voltage")
     assert sensor.native_value == 13.075
     assert sensor.native_unit_of_measurement == "V"
+
+
+async def _setup_sensors_for(monkeypatch, vehicle_data):
+    """Run the sensor platform setup for one vehicle and return its sensors by key."""
+    from unittest.mock import MagicMock
+    from custom_components.zeekr_ev import sensor as sensor_mod
+    from custom_components.zeekr_ev.const import DOMAIN
+
+    monkeypatch.setattr(sensor_mod, "zeekr_app_sig_module", object())
+    coordinator = MagicMock()
+    coordinator.data = {"VIN1": vehicle_data}
+    hass = MagicMock()
+    hass.data = {DOMAIN: {"entry1": coordinator}}
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    entry.data = {}
+    added = []
+
+    await sensor_mod.async_setup_entry(
+        hass, entry, lambda ents, *a, **k: added.extend(ents)
+    )
+    return {e.key: e for e in added if getattr(e, "key", None)}
+
+
+def test_as_number_converts_api_strings_and_keeps_whole_numbers_as_int():
+    from custom_components.zeekr_ev.sensor import _as_number
+
+    assert _as_number("2238.4") == 2238.4
+    assert _as_number("663") == 663 and isinstance(_as_number("663"), int)
+    assert _as_number(32000) == 32000 and isinstance(_as_number(32000), int)
+    assert _as_number("0.0") == 0 and isinstance(_as_number("0.0"), int)
+    assert _as_number(0) == 0
+    assert _as_number("-12.5") == -12.5
+
+
+def test_as_number_treats_blank_and_non_numeric_values_as_missing():
+    from custom_components.zeekr_ev.sensor import _as_number
+
+    for value in (None, "", "  ", "n/a", "nan", "inf", "-inf", True, False, [], {}):
+        assert _as_number(value) is None, value
+
+
+async def test_should_create_service_trip_speed_and_altitude_sensors_when_status_reports_them(
+    monkeypatch,
+):
+    from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "basicVehicleStatus": {"speed": 0, "position": {"altitude": "20"}},
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {"distanceToService": 32000, "daysToService": 663},
+                "runningStatus": {"tripMeter1": "2238.4", "tripMeter2": "9.1"},
+            },
+        },
+    )
+
+    trip_1 = sensors["trip_1_distance"]
+    assert trip_1.native_value == 2238.4
+    assert trip_1.native_unit_of_measurement == "km"
+    assert trip_1.device_class == SensorDeviceClass.DISTANCE
+    assert trip_1.state_class == SensorStateClass.TOTAL_INCREASING
+
+    distance = sensors["distance_to_service"]
+    assert distance.native_value == 32000
+    assert distance.native_unit_of_measurement == "km"
+    assert distance.device_class == SensorDeviceClass.DISTANCE
+    assert distance.state_class == SensorStateClass.MEASUREMENT
+
+    days = sensors["days_to_service"]
+    assert days.native_value == 663
+    assert days.native_unit_of_measurement == "d"
+    assert days.device_class == SensorDeviceClass.DURATION
+
+    speed = sensors["vehicle_speed"]
+    assert speed.native_value == 0
+    assert speed.native_unit_of_measurement == "km/h"
+    assert speed.device_class == SensorDeviceClass.SPEED
+
+    altitude = sensors["altitude"]
+    assert altitude.native_value == 20
+    assert altitude.native_unit_of_measurement == "m"
+    assert altitude.device_class == SensorDeviceClass.DISTANCE
+
+    assert trip_1.unique_id == "VIN1_trip_1_distance"
+    assert sensors["trip_2_distance"].native_value == 9.1  # existing sensor untouched
+
+
+async def test_should_accept_string_encoded_service_trip_speed_and_altitude_values(
+    monkeypatch,
+):
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "basicVehicleStatus": {"speed": "87.5", "position": {"altitude": "4"}},
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {
+                    "distanceToService": "5380",
+                    "daysToService": "54",
+                },
+                "runningStatus": {"tripMeter1": "8372.1"},
+            },
+        },
+    )
+
+    assert sensors["distance_to_service"].native_value == 5380
+    assert sensors["days_to_service"].native_value == 54
+    assert sensors["trip_1_distance"].native_value == 8372.1
+    assert sensors["vehicle_speed"].native_value == 87.5
+    assert sensors["altitude"].native_value == 4
+
+
+async def test_should_report_none_when_service_trip_speed_and_altitude_fields_are_blank_or_absent(
+    monkeypatch,
+):
+    blank = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "basicVehicleStatus": {"speed": "", "position": None},
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {"distanceToService": "", "daysToService": None},
+                "runningStatus": {"tripMeter1": ""},
+            },
+        },
+    )
+    absent = await _setup_sensors_for(monkeypatch, {"additionalVehicleStatus": {}})
+
+    for sensors in (blank, absent):
+        for key in (
+            "trip_1_distance",
+            "distance_to_service",
+            "days_to_service",
+            "vehicle_speed",
+            "altitude",
+        ):
+            assert sensors[key].native_value is None, key
+
+
+async def _setup_gear_sensor(monkeypatch, vehicle_data):
+    from unittest.mock import MagicMock
+    from custom_components.zeekr_ev import sensor as sensor_mod
+    from custom_components.zeekr_ev.const import DOMAIN
+
+    monkeypatch.setattr(sensor_mod, "zeekr_app_sig_module", object())
+    coordinator = MagicMock()
+    coordinator.data = {"VIN1": vehicle_data}
+    hass = MagicMock()
+    hass.data = {DOMAIN: {"entry1": coordinator}}
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    entry.data = {}
+    added = []
+    await sensor_mod.async_setup_entry(
+        hass, entry, lambda ents, *a, **k: added.extend(ents)
+    )
+    return next(e for e in added if getattr(e, "unique_id", None) == "VIN1_gear")
+
+
+def _gear_payload(code):
+    return {"additionalVehicleStatus": {"drivingBehaviourStatus": {"gearAutoStatus": code}}}
+
+
+async def test_should_report_selected_gear_from_gear_auto_status(monkeypatch):
+    for code, expected in (
+        ("0", "Park"),
+        ("1", "Reverse"),
+        ("2", "Neutral"),
+        ("3", "Drive"),
+        (3, "Drive"),
+        (" 1 ", "Reverse"),
+    ):
+        sensor = await _setup_gear_sensor(monkeypatch, _gear_payload(code))
+        assert sensor.native_value == expected, code
+        assert sensor.name == "Gear"
+
+
+async def test_should_report_raw_gear_code_when_it_is_not_a_known_one(monkeypatch):
+    sensor = await _setup_gear_sensor(monkeypatch, _gear_payload("7"))
+    assert sensor.native_value == "7"
+
+
+async def test_should_report_no_gear_when_the_field_is_blank_or_absent(monkeypatch):
+    for data in (
+        _gear_payload(""),
+        _gear_payload(None),
+        {"additionalVehicleStatus": {"drivingBehaviourStatus": {}}},
+        {"additionalVehicleStatus": {}},
+    ):
+        sensor = await _setup_gear_sensor(monkeypatch, data)
+        assert sensor.native_value is None, data
