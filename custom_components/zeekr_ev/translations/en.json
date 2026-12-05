@@ -65,10 +65,12 @@
           "vin_key": "VIN key",
           "vin_iv": "VIN IV",
           "drive_side": "Drive side",
-          "use_local_api": "Use local API (custom_components/zeekr_ev_api)"
+          "use_local_api": "Use local API (custom_components/zeekr_ev_api)",
+          "capability_gating": "Only create entities the car supports"
         },
         "data_description": {
-          "use_local_api": "Enable to use the local zeekr_ev_api folder from custom_components. Disable to use an installed package (pip)."
+          "use_local_api": "Enable to use the local zeekr_ev_api folder from custom_components. Disable to use an installed package (pip).",
+          "capability_gating": "When on, the integration checks the car's advertised remote functions and skips entities for features it does not support. Turn off to always create every entity (the previous behaviour)."
         }
       }
     },

@@ -19,6 +19,9 @@ class MockCoordinator:
         self.vehicles = {}
         self.async_inc_invoke = AsyncMock()
 
+    def supports(self, vin, *features):
+        return True
+
     def get_vehicle_by_vin(self, vin):
         return self.vehicles.get(vin)
 

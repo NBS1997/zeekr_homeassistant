@@ -23,6 +23,9 @@ class MockCoordinator:
         self.async_request_refresh = AsyncMock()
         self.operation_durations = {vin: {"wheel": 9} for vin in data}
 
+    def supports(self, vin, *features):
+        return True
+
     def get_vehicle_by_vin(self, vin):
         return self.vehicles.get(vin)
 

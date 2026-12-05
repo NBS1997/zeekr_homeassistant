@@ -33,27 +33,32 @@ async def async_setup_entry(
     entities: list[ZeekrSwitch] = []
 
     for vin in coordinator.data:
+        # Defroster is part of the universal climate control set and has no
+        # distinct capability code, so it is always created.
         entities.append(ZeekrSwitch(coordinator, vin, "defrost", "Defroster"))
-        entities.append(ZeekrSwitch(coordinator, vin, "charging", "Charging"))
-        entities.append(
-            ZeekrSwitch(
-                coordinator,
-                vin,
-                "steering_wheel_heat",
-                "Steering Wheel Heat",
-                status_key="steerWhlHeatingSts",
+        if coordinator.supports(vin, "charging"):
+            entities.append(ZeekrSwitch(coordinator, vin, "charging", "Charging"))
+        if coordinator.supports(vin, "steering_wheel_heating"):
+            entities.append(
+                ZeekrSwitch(
+                    coordinator,
+                    vin,
+                    "steering_wheel_heat",
+                    "Steering Wheel Heat",
+                    status_key="steerWhlHeatingSts",
+                )
             )
-        )
-        entities.append(
-            ZeekrSwitch(
-                coordinator,
-                vin,
-                "sentry_mode",
-                "Sentry Mode",
-                status_key="vstdModeState",
-                status_group="remoteControlState",
+        if coordinator.supports(vin, "sentry"):
+            entities.append(
+                ZeekrSwitch(
+                    coordinator,
+                    vin,
+                    "sentry_mode",
+                    "Sentry Mode",
+                    status_key="vstdModeState",
+                    status_group="remoteControlState",
+                )
             )
-        )
         entities.append(ZeekrChargingScheduleSwitch(coordinator, vin))
         entities.append(ZeekrTravelPlanSwitch(coordinator, vin))
         entities.append(ZeekrDepartureACSwitch(coordinator, vin))

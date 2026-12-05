@@ -43,8 +43,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up the climate platform."""
     coordinator: ZeekrCoordinator = hass.data[DOMAIN][entry.entry_id]
+    # Gate the remote climate entity on the advertised "climate" capability; the
+    # refrigeration box below stays data-driven via its own discovery.
     entities: list[ClimateEntity] = [
-        ZeekrClimate(coordinator, vin) for vin in coordinator.data
+        ZeekrClimate(coordinator, vin)
+        for vin in coordinator.data
+        if coordinator.supports(vin, "climate")
     ]
     setup_refrigeration_box_discovery(
         coordinator,

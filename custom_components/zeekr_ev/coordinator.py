@@ -17,8 +17,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 import homeassistant.helpers.event as event
 
 
+from .capabilities import fetch_capability_codes, should_create
 from .const import (
+    CONF_CAPABILITY_GATING,
     CONF_POLLING_INTERVAL,
+    DEFAULT_CAPABILITY_GATING,
     DEFAULT_POLLING_INTERVAL,
     DOMAIN,
     VTM_COOL_MAX_TEMP,
@@ -191,6 +194,16 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         self.client = client
         self.entry = entry
         self.vehicles: list[Vehicle] = []
+        # Per-VIN set of advertised remote-function capability codes, populated
+        # once at setup by async_fetch_capabilities(). A VIN missing here means
+        # its capabilities are unknown (fetch failed/empty), and supports()
+        # then creates every entity as before. Whether gating applies at all:
+        entry_options = getattr(entry, "options", None) or {}
+        self.capability_gating: bool = entry_options.get(
+            CONF_CAPABILITY_GATING,
+            entry.data.get(CONF_CAPABILITY_GATING, DEFAULT_CAPABILITY_GATING),
+        )
+        self.capabilities: dict[str, set[str]] = {}
         # Per-VIN command durations in minutes, {vin: {duration_key: n}}; seeded
         # and updated by number.ZeekrConfigNumber (keys in number.CONFIG_NUMBERS),
         # read by climate, select and switch when sending a command
@@ -272,6 +285,59 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             if vehicle.vin == vin:
                 return vehicle
         return None
+
+    async def async_fetch_capabilities(self) -> None:
+        """Fetch each vehicle's advertised remote-function list once, at setup.
+
+        Best-effort and read-only. A VIN whose fetch raises or returns nothing is
+        simply left out of self.capabilities; supports() then treats it as
+        "unknown" and creates every entity exactly as before. Call after the
+        first refresh (so self.vehicles is populated) and before the platforms
+        are set up.
+        """
+        if not self.capability_gating:
+            return
+        for vehicle in self.vehicles:
+            try:
+                await self.request_stats.async_inc_request()
+                codes = await self.hass.async_add_executor_job(
+                    fetch_capability_codes, self.client, vehicle.vin
+                )
+            except Exception as err:
+                # Any failure -> leave this VIN unknown so every entity is made.
+                _LOGGER.debug(
+                    "Capability fetch failed for %s (%s); creating all entities",
+                    vehicle.vin,
+                    err,
+                )
+                continue
+            if codes:
+                self.capabilities[vehicle.vin] = codes
+                _LOGGER.debug(
+                    "Vehicle %s advertises %d capability codes",
+                    vehicle.vin,
+                    len(codes),
+                )
+            else:
+                _LOGGER.debug(
+                    "Capability list empty for %s; creating all entities",
+                    vehicle.vin,
+                )
+
+    def supports(self, vin: str, *features: str) -> bool:
+        """Whether this vehicle advertises any of the given features.
+
+        Conservative and backward-compatible: returns True (create the entity)
+        when gating is disabled, when no capability list was fetched for this VIN
+        (fetch failed or returned empty), or when a feature is unmapped. An
+        entity is only withheld when a real, non-empty capability list positively
+        lacks every listed feature.
+        """
+        codes = self.capabilities.get(vin)
+        return any(
+            should_create(codes, feature, self.capability_gating)
+            for feature in features
+        )
 
     def _cache_vtm_status(self, vin: str, status: object) -> None:
         """Remember controls across partial off responses and HA restarts."""

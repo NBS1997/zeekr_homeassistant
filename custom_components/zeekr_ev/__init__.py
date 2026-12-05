@@ -179,6 +179,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     await coordinator.async_init_stats()
     await coordinator.async_config_entry_first_refresh()
 
+    # Fetch the per-VIN capability list once (read-only) so the platforms can
+    # create only the entities the car advertises. Best-effort: on any failure
+    # the coordinator leaves capabilities unknown and every entity is created.
+    await coordinator.async_fetch_capabilities()
+
     if coordinator.vehicles:
         _LOGGER.info(
             "Found %d vehicle(s): %s",

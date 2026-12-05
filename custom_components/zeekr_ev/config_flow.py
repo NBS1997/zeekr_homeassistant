@@ -23,9 +23,11 @@ from .const import (
     CONF_COUNTRY_CODE,
     CONF_USE_LOCAL_API,
     CONF_DRIVE_SIDE,
+    CONF_CAPABILITY_GATING,
     DRIVE_SIDE_LHD,
     DRIVE_SIDE_RHD,
     DEFAULT_POLLING_INTERVAL,
+    DEFAULT_CAPABILITY_GATING,
     DOMAIN,
     COUNTRY_CODE_MAPPING,
 )
@@ -448,6 +450,12 @@ class ZeekrEVAPIOptionsFlowHandler(config_entries.OptionsFlow):
                             ]
                         )
                     ),
+                    vol.Optional(
+                        CONF_CAPABILITY_GATING,
+                        default=data.get(
+                            CONF_CAPABILITY_GATING, DEFAULT_CAPABILITY_GATING
+                        ),
+                    ): selector.BooleanSelector(),
                 }
             ),
             errors=errors,

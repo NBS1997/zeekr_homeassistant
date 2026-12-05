@@ -29,10 +29,14 @@ async def async_setup_entry(
     entities: list[CoverEntity] = []
 
     for vin in coordinator.data:
-        entities.append(ZeekrSunshade(coordinator, vin))
-        entities.append(ZeekrWindows(coordinator, vin))
+        # Gate only the controllable covers on their remote-control capability.
+        if coordinator.supports(vin, "sunroof"):
+            entities.append(ZeekrSunshade(coordinator, vin))
+        if coordinator.supports(vin, "windows"):
+            entities.append(ZeekrWindows(coordinator, vin))
 
-        # Add individual read-only windows
+        # Individual read-only windows reflect reported status, not a remote
+        # function, so they are always created (the Front Hood likewise).
         for win in ["Driver", "Passenger", "DriverRear", "PassengerRear"]:
             entities.append(ZeekrWindow(coordinator, vin, win, f"Window {win}"))
 

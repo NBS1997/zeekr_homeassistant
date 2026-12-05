@@ -40,6 +40,9 @@ class MockCoordinator:
         self._cache_vtm_status = MagicMock()
         self.listeners = []
 
+    def supports(self, vin, *features):
+        return True
+
     def get_vehicle_by_vin(self, vin):
         return self.vehicles.get(vin)
 

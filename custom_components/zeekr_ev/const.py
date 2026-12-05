@@ -65,10 +65,15 @@ CONF_USE_LOCAL_API = "use_local_api"
 CONF_DRIVE_SIDE = "drive_side"
 DRIVE_SIDE_LHD = "lhd"
 DRIVE_SIDE_RHD = "rhd"
+# When on (the default), the integration only creates entities for remote
+# functions the car advertises in its per-VIN capability list. Turn it off to
+# restore the previous behaviour of always creating every entity.
+CONF_CAPABILITY_GATING = "capability_gating"
 
 # Defaults
 DEFAULT_NAME = DOMAIN
 DEFAULT_POLLING_INTERVAL = 5  # minutes
+DEFAULT_CAPABILITY_GATING = True
 
 # Refrigeration-box protocol bounds
 VTM_COOL_MIN_TEMP = -15
