@@ -19,6 +19,7 @@ from .const import DOMAIN
 from .coordinator import ZeekrCoordinator
 from .entity import ZeekrEntity
 from .remote import async_remote_control
+from .optimistic import PendingCommand, schedule_confirmation_refreshes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
         self.status_group = status_group
         self._attr_name = label
         self._attr_unique_id = f"{vin}_{field}"
+        self._pending = PendingCommand()
         if field == "charging":
             self._attr_icon = "mdi:battery-off"
         elif field == "steering_wheel_heat":
@@ -92,9 +94,8 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
         elif field == "sentry_mode":
             self._attr_icon = "mdi:cctv"
 
-    @property
-    def is_on(self) -> bool | None:
-        """Return true if the switch is on."""
+    def _real_is_on(self) -> bool | None:
+        """The car's reported on/off for this switch, before any pending."""
         try:
             val = None
             if self.field == "charging":
@@ -126,6 +127,17 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
                 return str(val) == "1"
         except (ValueError, TypeError, AttributeError):
             return None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return on/off, holding a just-sent command until the car confirms.
+
+        vstdModeState and the other status fields can lag a command by seconds
+        to minutes; PendingCommand keeps the requested state until the car
+        confirms it (or a grace window expires), so a premature refresh can't
+        revert it.
+        """
+        return self._pending.resolve(self._real_is_on())
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the switch on."""
@@ -246,18 +258,15 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
                     self._update_local_state_optimistically(is_on=False)
                     self.async_write_ha_state()
             elif self.field == "sentry_mode":
+                self._pending.set(True)
                 self._update_local_state_optimistically(is_on=True)
                 self.async_write_ha_state()
-
-                async def delayed_refresh():
-                    await asyncio.sleep(10)
-                    await self.coordinator.async_request_refresh()
-
-                self.hass.async_create_task(delayed_refresh())
+                schedule_confirmation_refreshes(self.hass, self.coordinator)
             else:
+                self._pending.set(True)
                 self._update_local_state_optimistically(is_on=True)
                 self.async_write_ha_state()
-                await self.coordinator.async_request_refresh()
+                schedule_confirmation_refreshes(self.hass, self.coordinator)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the switch off."""
@@ -366,18 +375,15 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
                     self._update_local_state_optimistically(is_on=True)
                     self.async_write_ha_state()
             elif self.field == "sentry_mode":
+                self._pending.set(False)
                 self._update_local_state_optimistically(is_on=False)
                 self.async_write_ha_state()
-
-                async def delayed_refresh():
-                    await asyncio.sleep(10)
-                    await self.coordinator.async_request_refresh()
-
-                self.hass.async_create_task(delayed_refresh())
+                schedule_confirmation_refreshes(self.hass, self.coordinator)
             else:
+                self._pending.set(False)
                 self._update_local_state_optimistically(is_on=False)
                 self.async_write_ha_state()
-                await self.coordinator.async_request_refresh()
+                schedule_confirmation_refreshes(self.hass, self.coordinator)
 
     def _update_local_state_optimistically(self, is_on: bool) -> None:
         """Update the coordinator data to reflect the change immediately."""

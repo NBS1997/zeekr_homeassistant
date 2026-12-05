@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timezone
 from math import isfinite
 from typing import Any
@@ -30,6 +29,7 @@ from .const import (
 )
 from .coordinator import ZeekrCoordinator
 from .remote import async_remote_control
+from .optimistic import PendingCommand, schedule_confirmation_refreshes
 from .entity import (
     setup_refrigeration_box_discovery,
     ZeekrRefrigerationBoxEntity,
@@ -76,6 +76,7 @@ class ZeekrClimate(CoordinatorEntity[ZeekrCoordinator], ClimateEntity):
         self.vin = vin
         self._attr_unique_id = f"{vin}_climate"
         self._target_temperature = 20.0  # Default since vehicle doesn't report setpoint
+        self._pending = PendingCommand()
 
     @property
     def native_current_temperature(self) -> float | None:
@@ -96,9 +97,8 @@ class ZeekrClimate(CoordinatorEntity[ZeekrCoordinator], ClimateEntity):
         """Return the temperature we try to reach."""
         return self._target_temperature
 
-    @property
-    def hvac_mode(self) -> HVACMode:
-        """Return hvac operation ie. heat, cool mode."""
+    def _real_hvac_mode(self) -> HVACMode:
+        """The car's reported hvac mode, ignoring any pending command."""
         try:
             status = (
                 self.coordinator.data.get(self.vin, {})
@@ -112,6 +112,16 @@ class ZeekrClimate(CoordinatorEntity[ZeekrCoordinator], ClimateEntity):
             return HVACMode.OFF
         except (ValueError, TypeError, AttributeError):
             return HVACMode.OFF
+
+    @property
+    def hvac_mode(self) -> HVACMode:
+        """Return hvac mode, holding a just-sent command until confirmed.
+
+        The car's preClimateActive can lag the command by seconds to minutes;
+        PendingCommand keeps the requested mode until the car confirms it (or a
+        grace window expires), so a premature refresh can't revert it.
+        """
+        return self._pending.resolve(self._real_hvac_mode())
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new target hvac mode."""
@@ -165,15 +175,14 @@ class ZeekrClimate(CoordinatorEntity[ZeekrCoordinator], ClimateEntity):
                 failure_message=f"Failed to set climate mode to {hvac_mode}",
             )
 
-            # Optimistic update
+            # Optimistic update, held until the car confirms. preClimateActive
+            # can lag the command by minutes; the pending state survives a
+            # premature refresh, and confirmation refreshes poll across the
+            # grace window so the real state is picked up as soon as it lands.
+            self._pending.set(hvac_mode)
             self._update_local_state_optimistically(hvac_mode)
             self.async_write_ha_state()
-
-            # delayed refresh
-            async def delayed_refresh():
-                await asyncio.sleep(10)
-                await self.coordinator.async_request_refresh()
-            self.hass.async_create_task(delayed_refresh())
+            schedule_confirmation_refreshes(self.hass, self.coordinator)
 
     def _update_local_state_optimistically(self, hvac_mode: HVACMode) -> None:
         """Update the coordinator data to reflect the change immediately."""
