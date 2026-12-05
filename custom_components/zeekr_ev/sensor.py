@@ -16,6 +16,7 @@ from homeassistant.const import (
     PERCENTAGE,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
+    UnitOfInformation,
     UnitOfLength,
     UnitOfPower,
     UnitOfPressure,
@@ -23,6 +24,7 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -597,6 +599,26 @@ async def async_setup_entry(
         # Journey Log sensor with trip history as attributes
         entities.append(ZeekrJourneyLogSensor(coordinator, vin))
 
+        # Car eSIM data plan (fetched every few hours; see extras.py)
+        for key, name, field in (
+            ("data_plan_remaining", "Data Plan Remaining", "remain"),
+            ("data_plan_used", "Data Plan Used", "usage"),
+            ("data_plan_total", "Data Plan Total", "total"),
+        ):
+            entities.append(
+                ZeekrSensor(
+                    coordinator,
+                    vin,
+                    key,
+                    name,
+                    lambda d, f=field: (d.get("dataUsage") or {}).get(f),
+                    UnitOfInformation.GIGABYTES,
+                    SensorDeviceClass.DATA_SIZE,
+                    SensorStateClass.MEASUREMENT,
+                )
+            )
+        entities.append(ZeekrShareExpirySensor(coordinator, vin))
+
     async_add_entities(entities)
 
 
@@ -1036,3 +1058,36 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
             "name": f"Zeekr {self.vin}",
             "manufacturer": "Zeekr",
         }
+
+
+class ZeekrShareExpirySensor(ZeekrSensor):
+    """When this account's share of the car expires (shared accounts only).
+
+    The share record is read from the received-shares list; on an owner
+    account there is none and the sensor stays unknown. Granted functions are
+    exposed as an attribute; owner/recipient personal details are dropped in
+    extras.parse_share_info and never reach HA.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator,
+            vin,
+            "share_expires",
+            "Share Expires",
+            lambda d: (d.get("shareInfo") or {}).get("expiresAt"),
+            None,
+            SensorDeviceClass.TIMESTAMP,
+            None,
+        )
+
+    @property
+    def extra_state_attributes(self):
+        """Granted share functions."""
+        info = (self.coordinator.data or {}).get(self.vin, {}).get("shareInfo")
+        if not info:
+            return None
+        return {"functions": info.get("functions") or []}

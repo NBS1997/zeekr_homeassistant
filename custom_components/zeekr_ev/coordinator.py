@@ -28,6 +28,7 @@ from .const import (
     VTM_MAX_DURATION,
     VTM_MIN_DURATION,
 )
+from . import extras
 from .request_stats import ZeekrRequestStats
 from .utils import get_api_version
 
@@ -224,6 +225,9 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         self.vtm_locks: dict[str, asyncio.Lock] = {}
         self._vtm_pending: dict[str, dict[str, tuple[str, float]]] = {}
         self._vtm_reconcile_tasks: dict[str, asyncio.Task] = {}
+        # Slow-cadence extras (data usage, share info), per VIN and name:
+        # (fetched_at monotonic, value, carried). See _async_slow_extras.
+        self._slow_cache: dict[str, dict[str, tuple[float, object, bool]]] = {}
         polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
         super().__init__(
             hass,
@@ -504,7 +508,47 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         if vtm_status:
             vehicle_data["vtmStatus"] = vtm_status
 
+        vehicle_data.update(await self._async_slow_extras(vehicle.vin))
+
         return vehicle.vin, vehicle_data
+
+    async def _async_slow_extras(self, vin: str) -> dict[str, object]:
+        """Data usage and share info, fetched at most every SLOW_FETCH_INTERVAL.
+
+        These change over hours, so polling them every few minutes would only
+        add load. A failed fetch keeps the previous value for one more interval
+        (so a blip doesn't blank the sensors) and is not retried until the
+        interval passes again, so an endpoint that refuses this account (e.g.
+        share info on an owner account) costs one request per interval.
+        """
+        out: dict[str, object] = {}
+        now = monotonic()
+        interval = extras.SLOW_FETCH_INTERVAL.total_seconds()
+        cache = self._slow_cache.setdefault(vin, {})
+        for name, fetch in (
+            ("dataUsage", extras.fetch_data_usage),
+            ("shareInfo", extras.fetch_share_info),
+        ):
+            cached = cache.get(name)
+            if cached is None or now - cached[0] >= interval:
+                try:
+                    await self.request_stats.async_inc_request()
+                    value = await self.hass.async_add_executor_job(
+                        fetch, self.client, vin
+                    )
+                except Exception as e:  # noqa: BLE001 - best-effort extra
+                    _LOGGER.debug("Error fetching %s for %s: %s", name, vin, e)
+                    value = None
+                if value is not None:
+                    cached = (now, value, False)
+                elif cached is not None and not cached[2] and cached[1] is not None:
+                    cached = (now, cached[1], True)
+                else:
+                    cached = (now, None, False)
+                cache[name] = cached
+            if cached[1] is not None:
+                out[name] = cached[1]
+        return out
 
     def _fresh_or_last_known(self, vin: str, name: str, value: object | None):
         """Return this poll's payload, or the last-known one if it came up empty.
