@@ -274,6 +274,9 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # Last seen *EventId values of remoteControlState, per VIN, so a
         # changed id can be fired as a zeekr_ev_mode_event.
         self._mode_event_ids: dict[str, dict[str, str]] = {}
+        # Highest inbox message id seen per VIN, so only genuinely new vehicle
+        # messages are fired as events (first poll just records).
+        self._seen_message_id: dict[str, int] = {}
         self._last_reclaim: float = 0.0
         # Last successful payload of each secondary fetch, per VIN, plus the
         # matching consecutive-failure counters. Kept as the raw per-endpoint
@@ -955,6 +958,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         if drain is not None:
             vehicle_data["parkedDrain"] = drain
         self._fire_mode_events(vehicle.vin, remote_state)
+        self._fire_message_events(vehicle.vin, vehicle_data.get("messageInbox"))
 
         return vehicle.vin, vehicle_data
 
@@ -986,6 +990,41 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                     "event": key[: -len("EventId")],
                     "event_id": event_id,
                     "state": remote_state,
+                },
+            )
+
+    def _fire_message_events(self, vin: str, inbox) -> None:
+        """Fire zeekr_ev_message for each new VEHICLE notice in the inbox.
+
+        Messages carry a monotonically increasing id. The first poll records
+        the highest id and fires nothing (so a restart does not replay the
+        backlog); later polls fire an event per message above that id, oldest
+        first, and advance the high-water mark.
+        """
+        if not isinstance(inbox, dict):
+            return
+        messages = [m for m in (inbox.get("messages") or [])
+                    if isinstance(m, dict) and isinstance(m.get("id"), int)]
+        if not messages:
+            return
+        highest = max(m["id"] for m in messages)
+        previous = self._seen_message_id.get(vin)
+        self._seen_message_id[vin] = (highest if previous is None
+                                      else max(previous, highest))
+        if previous is None:
+            return
+        new = sorted((m for m in messages if m["id"] > previous),
+                     key=lambda m: m["id"])
+        for m in new:
+            self.hass.bus.async_fire(
+                f"{DOMAIN}_message",
+                {
+                    "vin": vin,
+                    "title": m.get("title"),
+                    "detail": m.get("detail"),
+                    "code": m.get("code"),
+                    "title_code": m.get("titleCode"),
+                    "time": m["time"].isoformat() if m.get("time") else None,
                 },
             )
 

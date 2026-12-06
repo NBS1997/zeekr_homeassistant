@@ -30,6 +30,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .inbox import MESSAGE_FETCH_INTERVAL, fetch_inbox
+
 DATA_USAGE_PATH = "ms-mno-service/api/v1.0/app/vehicle/data/usage/info"
 SHARE_ACCEPT_LIST_PATH = (
     "ms-tsp-user-vehicle/api/v1.0/vehicle-shares/share/accept-list"
@@ -202,4 +204,5 @@ EXTRA_FETCHES: tuple[tuple[str, str, timedelta], ...] = (
     ("dischargeLimit", "fetch_discharge_soc", SLOW_FETCH_INTERVAL),
     ("powerMode", "fetch_power_mode", EVERY_POLL),
     ("cabinClimate", "fetch_cabin_climate", EVERY_POLL),
+    ("messageInbox", "fetch_inbox", MESSAGE_FETCH_INTERVAL),
 )

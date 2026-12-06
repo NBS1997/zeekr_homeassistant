@@ -623,6 +623,22 @@ async def async_setup_entry(
             )
         entities.append(ZeekrShareExpirySensor(coordinator, vin))
         entities.append(ZeekrParkedDrainSensor(coordinator, vin))
+        # Message inbox (inbox.py, every few minutes)
+        entities.append(
+            ZeekrSensor(
+                coordinator, vin, "vehicle_notices_unread", "Vehicle Notices Unread",
+                lambda d: (d.get("messageInbox") or {}).get("vehicleUnread"),
+                None, None, SensorStateClass.MEASUREMENT,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator, vin, "app_notices_unread", "App Notices Unread",
+                lambda d: (d.get("messageInbox") or {}).get("zeekrUnread"),
+                None, None, SensorStateClass.MEASUREMENT,
+            )
+        )
+        entities.append(ZeekrLastMessageSensor(coordinator, vin))
         # Cabin air quality level reported by the car (0 = good).
         entities.append(
             ZeekrSensor(
@@ -1370,4 +1386,36 @@ class ZeekrParkedDrainSensor(ZeekrSensor):
             ).isoformat(),
             "hours": info.get("hours"),
             "soc_drop": info.get("soc_drop"),
+        }
+
+
+class ZeekrLastMessageSensor(ZeekrSensor):
+    """The car's most recent VEHICLE notification (title as state).
+
+    Content, time and the message codes are attributes, so an automation can
+    match on ``code`` (e.g. a sentry/alarm code) while the state stays glanceable.
+    """
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator, vin, "last_vehicle_message", "Last Vehicle Message",
+            lambda d: ((d.get("messageInbox") or {}).get("latest") or {}).get("title"),
+            None, None, None,
+        )
+        self._attr_icon = "mdi:car-info"
+
+    @property
+    def extra_state_attributes(self):
+        """Content, received time and codes of the latest vehicle message."""
+        latest = ((self.coordinator.data or {}).get(self.vin, {})
+                  .get("messageInbox") or {}).get("latest")
+        if not latest:
+            return None
+        time = latest.get("time")
+        return {
+            "content": latest.get("content"),
+            "received": time.isoformat() if time else None,
+            "code": latest.get("code"),
+            "title_code": latest.get("titleCode"),
         }
