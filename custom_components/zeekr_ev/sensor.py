@@ -87,6 +87,35 @@ def _as_number(value) -> int | float | None:
     return int(number) if number.is_integer() else number
 
 
+# Fluid-level status codes. A healthy car reports brake fluid and coolant as 3,
+# so 3 reads as "normal". The app ships no table for the other values, so they
+# show as "code_<n>" until a real low-fluid reading shows what each one means.
+_FLUID_LEVEL_NORMAL = "3"
+
+
+def _fluid_level(value) -> str | None:
+    """Turn a fluid-level status code into a state, or None when blank."""
+    if value is None or isinstance(value, bool):
+        return None
+    code = str(value).strip()
+    if code == "":
+        return None
+    if code == _FLUID_LEVEL_NORMAL:
+        return "normal"
+    return f"code_{code}"
+
+
+def _state_of_health(value) -> int | float | None:
+    """A state-of-health percentage, or None when the car does not report one.
+
+    Cars that do not measure it send "0", which is not a real reading.
+    """
+    number = _as_number(value)
+    if number is None or not 0 < number <= 100:
+        return None
+    return number
+
+
 def get_tire_position_label(api_position: str, drive_side: str) -> str:
     """
     Map API tire position to display label based on vehicle drive side.
@@ -303,14 +332,60 @@ async def async_setup_entry(
                 vin,
                 "aux_battery_voltage",
                 "12V Battery Voltage",
-                lambda d: d.get("additionalVehicleStatus", {})
-                .get("maintenanceStatus", {})
-                .get("mainBatteryStatus", {})
-                .get("voltage"),
+                lambda d: _as_number(
+                    d.get("additionalVehicleStatus", {})
+                    .get("maintenanceStatus", {})
+                    .get("mainBatteryStatus", {})
+                    .get("voltage")
+                ),
                 UnitOfElectricPotential.VOLT,
                 SensorDeviceClass.VOLTAGE,
             )
         )
+        # 12 V battery state of health, in percent. Kept as a measurement so
+        # Home Assistant records long-term statistics for trending. Cars that
+        # do not measure it report "0", which shows as unknown.
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "aux_battery_health",
+                "12V Battery Health",
+                lambda d: _state_of_health(
+                    d.get("additionalVehicleStatus", {})
+                    .get("maintenanceStatus", {})
+                    .get("mainBatteryStatus", {})
+                    .get("stateOfHealth")
+                ),
+                PERCENTAGE,
+                None,
+            )
+        )
+
+        # Fluid levels. Text states, so no state class.
+        for key, name, section, field, icon in (
+            ("washer_fluid_level", "Washer Fluid Level", "maintenanceStatus",
+             "washerFluidLevelStatus", "mdi:wiper-wash"),
+            ("brake_fluid_level", "Brake Fluid Level", "maintenanceStatus",
+             "brakeFluidLevelStatus", "mdi:car-brake-fluid-level"),
+            ("coolant_level", "Coolant Level", "runningStatus",
+             "engineCoolantLevelStatus", "mdi:car-coolant-level"),
+        ):
+            fluid = ZeekrSensor(
+                coordinator,
+                vin,
+                key,
+                name,
+                lambda d, s=section, f=field: _fluid_level(
+                    d.get("additionalVehicleStatus", {}).get(s, {}).get(f)
+                ),
+                None,
+                None,
+                None,
+            )
+            fluid._attr_entity_category = EntityCategory.DIAGNOSTIC
+            fluid._attr_icon = icon
+            entities.append(fluid)
 
         # Trip 1 distance. The status already carries it next to tripMeter2.
         # On a car whose first trip meter was never reset it follows the
@@ -403,9 +478,11 @@ async def async_setup_entry(
                     vin,
                     f"tire_pressure_{tire.lower()}",
                     f"Tire Pressure {display_label}",
-                    lambda d, t=tire: d.get("additionalVehicleStatus", {})
-                    .get("maintenanceStatus", {})
-                    .get(f"tyreStatus{t}"),
+                    lambda d, t=tire: _as_number(
+                        d.get("additionalVehicleStatus", {})
+                        .get("maintenanceStatus", {})
+                        .get(f"tyreStatus{t}")
+                    ),
                     UnitOfPressure.KPA,
                     SensorDeviceClass.PRESSURE,
                 )
@@ -416,9 +493,11 @@ async def async_setup_entry(
                     vin,
                     f"tire_temperature_{tire.lower()}",
                     f"Tire Temperature {display_label}",
-                    lambda d, t=tire: d.get("additionalVehicleStatus", {})
-                    .get("maintenanceStatus", {})
-                    .get(f"tyreTemp{t}"),
+                    lambda d, t=tire: _as_number(
+                        d.get("additionalVehicleStatus", {})
+                        .get("maintenanceStatus", {})
+                        .get(f"tyreTemp{t}")
+                    ),
                     UnitOfTemperature.CELSIUS,
                     SensorDeviceClass.TEMPERATURE,
                 )

@@ -713,3 +713,109 @@ async def test_should_report_no_gear_when_the_field_is_blank_or_absent(monkeypat
     ):
         sensor = await _setup_gear_sensor(monkeypatch, data)
         assert sensor.native_value is None, data
+
+
+async def test_should_report_fluid_levels_with_normal_for_code_3_and_raw_code_otherwise(
+    monkeypatch,
+):
+    from homeassistant.const import EntityCategory
+
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {
+                    "washerFluidLevelStatus": "1",
+                    "brakeFluidLevelStatus": "3",
+                },
+                "runningStatus": {"engineCoolantLevelStatus": 3},
+            }
+        },
+    )
+
+    assert sensors["washer_fluid_level"].native_value == "code_1"
+    assert sensors["brake_fluid_level"].native_value == "normal"
+    assert sensors["coolant_level"].native_value == "normal"
+    for key in ("washer_fluid_level", "brake_fluid_level", "coolant_level"):
+        assert sensors[key].state_class is None
+        assert sensors[key].entity_category == EntityCategory.DIAGNOSTIC
+
+
+async def test_should_report_no_fluid_level_when_field_is_blank_or_absent(monkeypatch):
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {"washerFluidLevelStatus": ""},
+            }
+        },
+    )
+
+    assert sensors["washer_fluid_level"].native_value is None
+    assert sensors["brake_fluid_level"].native_value is None
+    assert sensors["coolant_level"].native_value is None
+
+
+async def test_should_report_12v_battery_health_as_a_measurement_percentage(monkeypatch):
+    from homeassistant.components.sensor import SensorStateClass
+
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {
+                    "mainBatteryStatus": {"stateOfHealth": "92", "voltage": "14.325"}
+                }
+            }
+        },
+    )
+
+    health = sensors["aux_battery_health"]
+    assert health.native_value == 92
+    assert health.native_unit_of_measurement == "%"
+    assert health.state_class == SensorStateClass.MEASUREMENT
+    voltage = sensors["aux_battery_voltage"]
+    assert voltage.native_value == 14.325
+    assert voltage.state_class == SensorStateClass.MEASUREMENT
+
+
+async def test_should_report_unknown_12v_health_when_car_sends_zero(monkeypatch):
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {"mainBatteryStatus": {"stateOfHealth": "0"}}
+            }
+        },
+    )
+
+    assert sensors["aux_battery_health"].native_value is None
+
+
+async def test_should_keep_tyre_temperatures_and_pressures_as_numeric_measurements(
+    monkeypatch,
+):
+    from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {
+                    "tyreTempDriver": 36,
+                    "tyreTempPassenger": "37",
+                    "tyreTempDriverRear": "",
+                    "tyreStatusDriver": "318",
+                }
+            }
+        },
+    )
+
+    assert sensors["tire_temperature_driver"].native_value == 36
+    assert sensors["tire_temperature_passenger"].native_value == 37
+    assert sensors["tire_temperature_driverrear"].native_value is None
+    assert sensors["tire_temperature_passengerrear"].native_value is None
+    temp = sensors["tire_temperature_driver"]
+    assert temp.device_class == SensorDeviceClass.TEMPERATURE
+    assert temp.state_class == SensorStateClass.MEASUREMENT
+    assert sensors["tire_pressure_driver"].native_value == 318
