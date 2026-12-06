@@ -7,7 +7,7 @@ This is a custom integration for Zeekr Electric Vehicles for Home Assistant. It 
 ## Features
 
 - **Climate**: Control Heating / Cooling Vents & Seats and Steering Wheel.
-- **Sensors**: Battery Level, Range, Odometer, Trip Distances (incl. Trip 1), Vehicle Speed, Gear, Altitude, Interior Temperature, Interior PM2.5, Tire Pressures, 12V Battery Voltage, Service Countdown (distance and days), Charging Power, Voltage, Speed, Power Mode, Seat Heating Levels, V2L Limit and Output, Parked Battery Drain, Car Data Plan, Share Expiry, Journey Log.
+- **Sensors**: Battery Level, Range, Odometer, Trip Distances (incl. Trip 1), Vehicle Speed, Gear, Altitude, Interior Temperature, Interior PM2.5, Tire Pressures, 12V Battery Voltage, Service Countdown (distance and days), Charging Power, Voltage, Speed, Power Mode, Seat Heating Levels, V2L Limit and Output, Parked Battery Drain, Car Data Plan, Share Expiry, Journey Log, Places (dwell time), Last Route, Routes Cached.
 - **Binary Sensors**: Charging Status, Plugged In Status, Doors, Tyre Warnings, AC Vent Running, Battery Pre-heating, and mode states (Camping, Car Wash, Visitor, Panic Alarm, Overheat Protection, Parking Comfort, Trip Recording).
 - **Covers**: Open the Front Hood and control the Sunshade and All Windows.
 - **Buttons**: Flash blinkers, ventilate windows, enable/disable Sentry Mode, Pull Journey Log (Owner).
@@ -15,6 +15,7 @@ This is a custom integration for Zeekr Electric Vehicles for Home Assistant. It 
 - **Locks**: Door and Trunk Lock.
 - **Device Tracker**: Location tracking.
 - **Diagnostics**: Download redacted raw payloads from the integration or device page.
+- **Trips card**: A built-in dashboard card with a map and a searchable, sortable list of every trip; click one to see its route.
 
 ## What this fork adds
 
@@ -60,6 +61,28 @@ The integration logs in once as the owner, fetches the trip log, and keeps it un
 
 > **Note:** Zeekr allows one session per account, so a pull **signs the owner's phone out of the Zeekr app**. A persistent notification reminds you to log back in.
 
+The pull pages through the full history (up to a year), and pulled trips are stored, so they survive a restart without another pull.
+
+### Places & dwell time
+
+The **Places** sensor groups where trips end (within ~150 m) and adds up the time parked between trips, so you can see where the car spends its time. Its state is the number of places; the `places` attribute lists each with `visits`, `total_dwell_min`, `avg_dwell_min` and its location, most time first. It's worked out from the journey log, so it fills in after an owner pull.
+
+### Routes and the Trips page
+
+Trip routes (GPS trackpoints) are owner-only too. **Pull All Routes** fetches the route of every stored trip in **one** owner login (one phone sign-out) and stores them, so you can browse them later with no further pulls. Call `zeekr_ev.pull_owner_routes`, or use the button on the Trips card.
+
+The **Zeekr Trips card** ships with the integration and is registered automatically — there's no file to copy or resource to add. Add it to any dashboard view:
+
+```yaml
+type: custom:zeekr-trips-card
+vin: YOUR_VIN        # optional, defaults to the first vehicle
+title: Zeekr Trips   # optional
+```
+
+It shows a map and a table of every stored trip that you can search, filter (minimum distance, date range) and sort. Click a trip to draw its route on the map; trips with a stored route have a green dot. The map tiles and Leaflet library are loaded from the internet (OpenStreetMap / unpkg).
+
+The **Last Route** sensor holds the most recently pulled route (points and GeoJSON), and **Routes Cached** counts the stored routes.
+
 ### Diagnostics
 
 **Settings → Devices & Services → Zeekr EV → ⋮ → Download diagnostics** (also on each vehicle device) gives you the raw status, charging and plan payloads from the last poll alongside every entity's state. Use it to find fields the integration doesn't expose yet.
@@ -68,12 +91,16 @@ It makes no API calls. VINs, credentials, location, contact details and hardware
 
 ## Installation
 
-### HACS
+### Marketplace
 
-1. Open HACS.
+Home Assistant 2026.11 replaced HACS with the built-in **Marketplace** (existing HACS installs were migrated automatically). On older Home Assistant versions, the same steps work in HACS.
+
+1. Open **Settings → Marketplace**.
 2. Add `https://github.com/NBS1997/zeekr_homeassistant` as a custom repository (Integration).
 3. Search for "Zeekr EV Integration" and install.
 4. Restart Home Assistant.
+
+Updates appear in the Marketplace whenever a new version is released.
 
 ### Manual
 
@@ -99,8 +126,14 @@ New entities default to 15 minutes for AC and seats, and 8 minutes for steering 
 
 | Service | What it does |
 | --- | --- |
-| `zeekr_ev.get_trip_trackpoints` | Fetch GPS trackpoints for one trip (`vin`, `trip_id`, `trip_report_time`) |
+| `zeekr_ev.get_trip_trackpoints` | Fetch GPS trackpoints for one trip with the shared account (`vin`, `trip_id`, `trip_report_time`). Zeekr usually refuses this for shared accounts; use the owner services below. |
 | `zeekr_ev.refresh_journey_owner` | Pull the journey log with the owner account (optional `vin`) |
+| `zeekr_ev.pull_owner_trackpoints` | Pull one trip's route with the owner account (`vin`, `trip_id`, `trip_report_time`); returns points + GeoJSON |
+| `zeekr_ev.pull_owner_routes` | Pull every stored trip's route in one owner login (optional `vin`, `limit`, `refetch`) |
+| `zeekr_ev.get_journey_trips` | Return all stored trips (optional `vin`); no pull |
+| `zeekr_ev.get_routes` | Return stored routes (`vin`, optional `trip_id`); no pull |
+
+Services marked "owner" log in as the owner account, which signs the owner's phone out of the Zeekr app.
 
 ## Tips & Tricks
 

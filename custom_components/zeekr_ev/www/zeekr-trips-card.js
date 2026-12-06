@@ -4,14 +4,15 @@
  * A dedicated trips page: a filterable / sortable table of every stored trip
  * and a Leaflet map that overlays a selected trip's cached route.
  *
- * Requires the Zeekr EV integration (v20261216+) with owner credentials set,
- * which provides the services this card calls:
+ * Ships inside the Zeekr EV integration and is auto-registered as a frontend
+ * module when the integration loads — install/update the integration from the
+ * Marketplace and the card is available; no www/ copy or dashboard resource.
+ * It needs owner credentials set, and uses these services:
  *   - zeekr_ev.get_journey_trips  (all stored trips, no phone bump)
  *   - zeekr_ev.get_routes         (cached routes, no phone bump)
  *   - zeekr_ev.pull_owner_routes  (batch-pull every route; one phone bump)
  *
- * Install: copy to <config>/www/zeekr-trips-card.js, add it as a dashboard
- * resource (type: module), then add a card:
+ * Add it to a dashboard view:
  *   type: custom:zeekr-trips-card
  *   vin: L6TZA1S52TN047090   # optional; defaults to the first vehicle
  *   title: Zeekr Trips        # optional
@@ -390,10 +391,16 @@ class ZeekrTripsCard extends HTMLElement {
   }
 }
 
-customElements.define("zeekr-trips-card", ZeekrTripsCard);
+// Guard against double-loading (e.g. the bundled auto-registered copy plus an
+// older manually-added /local/ resource): define() throws on a duplicate.
+if (!customElements.get("zeekr-trips-card")) {
+  customElements.define("zeekr-trips-card", ZeekrTripsCard);
+}
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "zeekr-trips-card",
-  name: "Zeekr Trips",
-  description: "Filterable trip list with a map that overlays cached routes.",
-});
+if (!window.customCards.some((c) => c.type === "zeekr-trips-card")) {
+  window.customCards.push({
+    type: "zeekr-trips-card",
+    name: "Zeekr Trips",
+    description: "Filterable trip list with a map that overlays cached routes.",
+  });
+}
