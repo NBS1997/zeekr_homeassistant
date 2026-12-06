@@ -57,7 +57,48 @@ const tDur = (t) => {
   const e = tEnd(t);
   return s && e && e > s ? Math.round((e - s) / 60000) : null;
 };
-const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString() : "");
+// Date/time display follows the user's Home Assistant profile settings
+// (Profile → Language / Date format / Time format / Time zone), like HA's own
+// pages: hass.locale is copied here by the card whenever hass updates.
+let ZTC_LOCALE = {};
+let ZTC_SERVER_TZ;
+
+const fmtDate = (ms) => {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const loc = ZTC_LOCALE || {};
+  const tz = loc.time_zone === "server" ? ZTC_SERVER_TZ : undefined;
+  const lang = (setting) =>
+    setting === "system" ? undefined : loc.language || undefined;
+  const hour12 =
+    loc.time_format === "12" ? true : loc.time_format === "24" ? false : undefined;
+  const time = d.toLocaleTimeString(lang(loc.time_format), {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12,
+    timeZone: tz,
+  });
+  let date;
+  if (["DMY", "MDY", "YMD"].includes(loc.date_format)) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      timeZone: tz,
+    }).formatToParts(d);
+    const get = (type) => parts.find((p) => p.type === type).value;
+    const [dd, mm, yyyy] = [get("day"), get("month"), get("year")];
+    date =
+      loc.date_format === "DMY"
+        ? `${dd}/${mm}/${yyyy}`
+        : loc.date_format === "MDY"
+          ? `${mm}/${dd}/${yyyy}`
+          : `${yyyy}-${mm}-${dd}`;
+  } else {
+    date = d.toLocaleDateString(lang(loc.date_format), { timeZone: tz });
+  }
+  return `${date}, ${time}`;
+};
 const fmtDur = (min) => {
   if (min == null) return "";
   const h = Math.floor(min / 60);
@@ -90,6 +131,15 @@ class ZeekrTripsCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    const locale = hass.locale || {};
+    const localeKey = JSON.stringify(locale) + (hass.config && hass.config.time_zone);
+    if (localeKey !== this._localeKey) {
+      this._localeKey = localeKey;
+      ZTC_LOCALE = locale;
+      ZTC_SERVER_TZ = hass.config && hass.config.time_zone;
+      // Re-render if the user changes their profile date/time settings.
+      if (this._els && this._trips.length) this._renderTable();
+    }
     if (!this._built) {
       this._built = true;
       this._build();
