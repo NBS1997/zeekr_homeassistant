@@ -43,7 +43,10 @@ param(
     [string]$Drive  = "Z"
 )
 
-$ErrorActionPreference = "Stop"
+# Native commands (net use, robocopy) write to stderr even on success; under
+# "Stop" PowerShell 5.1 promotes that to a terminating error. Use "Continue" and
+# gate every native call on its explicit exit code instead.
+$ErrorActionPreference = "Continue"
 
 # Source = this worktree's integration folder (tools\.. \custom_components\...)
 $source = Join-Path $PSScriptRoot "..\custom_components\zeekr_ev"
@@ -66,7 +69,9 @@ Write-Host ""
 # Clear any stale mapping on that drive letter, then map with the user's creds.
 # `*` makes net use PROMPT for the password interactively (never on the command
 # line, never stored by this script).
-cmd /c "net use ${driveRoot} /delete /y" 2>$null | Out-Null
+# Redirect inside cmd (>nul 2>nul) so a "nothing mapped" message never comes
+# back to PowerShell as an error.
+cmd /c "net use ${driveRoot} /delete /y >nul 2>nul"
 
 # A Samba username containing '@' (e.g. an email) would be parsed by Windows as
 # user@domain (UPN) and the wrong name sent to the server. Prefixing it with a
@@ -122,5 +127,5 @@ try {
     Write-Host "service. Then set the owner creds in the integration options."
 }
 finally {
-    cmd /c "net use ${driveRoot} /delete /y" 2>$null | Out-Null
+    cmd /c "net use ${driveRoot} /delete /y >nul 2>nul"
 }
