@@ -211,13 +211,17 @@ def _latest_trips(trips: list) -> list:
 def _trim_journey_log(journey_log: Any) -> Any:
     """Cut a journey log down to its most recent trips."""
     if isinstance(journey_log, Mapping):
-        trips = journey_log.get("data")
-        if isinstance(trips, list) and len(trips) > MAX_TRIPS:
-            trimmed = dict(journey_log)
-            trimmed["data"] = _latest_trips(trips)
-            trimmed["_trips_omitted_by_diagnostics"] = len(trips) - MAX_TRIPS
-            return trimmed
-        return journey_log
+        # Owner pulls expose the rows under both "data" and "list"; trim each so
+        # a large history can't bloat the diagnostics export through either key.
+        trimmed: dict | None = None
+        for key in ("data", "list"):
+            trips = journey_log.get(key)
+            if isinstance(trips, list) and len(trips) > MAX_TRIPS:
+                if trimmed is None:
+                    trimmed = dict(journey_log)
+                trimmed[key] = _latest_trips(trips)
+                trimmed["_trips_omitted_by_diagnostics"] = len(trips) - MAX_TRIPS
+        return trimmed if trimmed is not None else journey_log
     if isinstance(journey_log, list) and len(journey_log) > MAX_TRIPS:
         return _latest_trips(journey_log)
     return journey_log
