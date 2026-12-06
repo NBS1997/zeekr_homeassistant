@@ -78,3 +78,72 @@ pull_owner_trackpoints:
         number:
           mode: box
           min: 0
+
+pull_owner_routes:
+  name: Pull All Routes (Owner)
+  description: >-
+    Batch-pull the GPS route (trackpoints) for every stored trip in ONE owner
+    login (a single phone sign-out), caching each route by trip id so you can
+    review them later with no further bumps. Already-cached trips are skipped
+    unless 'refetch' is on. Owner credentials must be set in the options.
+  fields:
+    vin:
+      name: VIN
+      description: "Limit to one vehicle (default: all configured vehicles)."
+      required: false
+      example: "LXXXA1SXXXN022XXX"
+      selector:
+        text:
+    limit:
+      name: Limit
+      description: "Max number of most-recent uncached trips to fetch (default: all)."
+      required: false
+      example: 50
+      selector:
+        number:
+          mode: box
+          min: 1
+    refetch:
+      name: Refetch cached
+      description: "Re-pull trips that already have a cached route."
+      required: false
+      default: false
+      selector:
+        boolean:
+
+get_journey_trips:
+  name: Get Journey Trips
+  description: >-
+    Return every stored journey trip (the full pulled history, past the
+    Journey Log attribute cap). Reads the cache only — no phone bump.
+  fields:
+    vin:
+      name: VIN
+      description: "Limit to one vehicle (default: all configured vehicles)."
+      required: false
+      example: "LXXXA1SXXXN022XXX"
+      selector:
+        text:
+
+get_routes:
+  name: Get Cached Routes
+  description: >-
+    Return cached trip routes (points + GeoJSON) for the map overlay. Reads the
+    cache only — no phone bump. Give a trip_id for one route, or omit for all.
+  fields:
+    vin:
+      name: VIN
+      description: "The vehicle."
+      required: true
+      example: "LXXXA1SXXXN022XXX"
+      selector:
+        text:
+    trip_id:
+      name: Trip ID
+      description: "One trip's route (default: all cached routes)."
+      required: false
+      example: 123456
+      selector:
+        number:
+          mode: box
+          min: 0

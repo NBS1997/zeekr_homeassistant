@@ -1255,9 +1255,11 @@ async def test_pull_owner_trackpoints_success():
         owner_vehicle.get_trip_trackpoints.assert_called_once_with(
             1700000000000, 7
         )
-        stored = coordinator.owner_route(vin)
+        # Cached by trip id, and it is the vehicle's latest route.
+        stored = coordinator.cached_route(vin, 7)
         assert stored["count"] == 2
         assert stored["trip_id"] == 7
+        assert coordinator.last_route(vin) is stored
         coordinator._owner_routes_store.async_delay_save.assert_called_once()
     finally:
         if coordinator._unsub_reset:
@@ -1283,7 +1285,58 @@ async def test_pull_owner_trackpoints_empty_raises():
     try:
         with pytest.raises(HomeAssistantError):
             await coordinator.async_pull_owner_trackpoints(vin, 7, 1)
-        assert coordinator.owner_route(vin) is None
+        assert coordinator.cached_route(vin, 7) is None
+        assert coordinator.last_route(vin) is None
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_routes_batch_caches_all_in_one_login():
+    """Batch route pull logs in once, caches every trip, and skips re-runs."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+    coordinator._owner_journey = {
+        vin: {
+            "total": 2,
+            "data": [
+                {"tripId": 10, "reportTime": 1000, "startTime": 200},
+                {"tripId": 11, "reportTime": 1100, "startTime": 300},
+            ],
+        }
+    }
+    tp = {
+        "list": [
+            {"latitude": -37.80, "longitude": 144.90},
+            {"latitude": -37.81, "longitude": 144.91},
+        ]
+    }
+    owner_vehicle = SimpleNamespace(
+        vin=vin, get_trip_trackpoints=MagicMock(return_value=tp)
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        result = await coordinator.async_pull_owner_routes(vin)
+        assert result["fetched"] == 2
+        assert result["failed"] == 0
+        assert result["cached_total"] == 2
+        owner_client.login.assert_called_once()
+        assert owner_vehicle.get_trip_trackpoints.call_count == 2
+        assert coordinator.cached_route(vin, 10)["count"] == 2
+        assert set(coordinator.cached_routes(vin)) == {"10", "11"}
+
+        # Re-running skips already-cached trips: no new login, no fetches.
+        owner_vehicle.get_trip_trackpoints.reset_mock()
+        again = await coordinator.async_pull_owner_routes(vin)
+        assert again["fetched"] == 0
+        assert again["cached_total"] == 2
+        owner_vehicle.get_trip_trackpoints.assert_not_called()
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()

@@ -602,6 +602,7 @@ async def async_setup_entry(
         entities.append(ZeekrJourneyLogSensor(coordinator, vin))
         entities.append(ZeekrPlacesSensor(coordinator, vin))
         entities.append(ZeekrLastRouteSensor(coordinator, vin))
+        entities.append(ZeekrRoutesCachedSensor(coordinator, vin))
 
         # Car eSIM data plan (fetched every few hours; see extras.py)
         for key, name, field in (
@@ -1278,13 +1279,13 @@ class ZeekrLastRouteSensor(CoordinatorEntity, SensorEntity):
     @property
     def native_value(self):
         """Number of points in the last pulled route, or None."""
-        route = self.coordinator.owner_route(self.vin)
+        route = self.coordinator.last_route(self.vin)
         return route.get("count") if isinstance(route, dict) else None
 
     @property
     def extra_state_attributes(self):
         """The route points (downsampled to budget) and a GeoJSON LineString."""
-        route = self.coordinator.owner_route(self.vin)
+        route = self.coordinator.last_route(self.vin)
         if not isinstance(route, dict) or not route.get("points"):
             return {}
         points = route["points"]
@@ -1310,6 +1311,56 @@ class ZeekrLastRouteSensor(CoordinatorEntity, SensorEntity):
             "points": shown,
             "geojson": geojson,
         }
+
+    @property
+    def device_info(self):
+        """Return device info."""
+        return {
+            "identifiers": {(DOMAIN, self.vin)},
+            "name": f"Zeekr {self.vin}",
+            "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrRoutesCachedSensor(CoordinatorEntity, SensorEntity):
+    """How many trip routes are cached for this vehicle.
+
+    State is the count of cached routes; the ``trip_ids`` attribute lists which
+    trips have a route, so the trips page / a dashboard can show coverage and
+    know which trips still need a pull.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        super().__init__(coordinator)
+        self.vin = vin
+        self._attr_name = "Routes Cached"
+        self._attr_unique_id = f"{vin}_routes_cached"
+        self._attr_icon = "mdi:map-check"
+
+    @property
+    def native_value(self):
+        """Number of cached routes for this vehicle."""
+        return len(self.coordinator.cached_routes(self.vin))
+
+    @property
+    def extra_state_attributes(self):
+        """The cached trip ids (ints where possible), trimmed to the budget."""
+        routes = self.coordinator.cached_routes(self.vin)
+        if not routes:
+            return {}
+        ids: list = []
+        for key in routes:
+            try:
+                ids.append(int(key))
+            except (TypeError, ValueError):
+                ids.append(key)
+        if all(isinstance(i, int) for i in ids):
+            ids.sort(reverse=True)
+        else:
+            ids.sort(key=str)
+        return {"vin": self.vin, "trip_ids": ids[:500], "count": len(routes)}
 
     @property
     def device_info(self):

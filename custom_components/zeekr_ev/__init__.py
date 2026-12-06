@@ -31,7 +31,7 @@ from .const import (
     PLATFORMS,
     STARTUP_MESSAGE,
 )
-from .coordinator import ZeekrCoordinator
+from .coordinator import ZeekrCoordinator, journey_trips
 from .request_stats import ZeekrRequestStats
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
@@ -40,9 +40,14 @@ _LOGGER: logging.Logger = logging.getLogger(__package__)
 SERVICE_GET_TRIP_TRACKPOINTS = "get_trip_trackpoints"
 SERVICE_REFRESH_JOURNEY_OWNER = "refresh_journey_owner"
 SERVICE_PULL_OWNER_TRACKPOINTS = "pull_owner_trackpoints"
+SERVICE_PULL_OWNER_ROUTES = "pull_owner_routes"
+SERVICE_GET_JOURNEY_TRIPS = "get_journey_trips"
+SERVICE_GET_ROUTES = "get_routes"
 ATTR_VIN = "vin"
 ATTR_TRIP_ID = "trip_id"
 ATTR_TRIP_REPORT_TIME = "trip_report_time"
+ATTR_LIMIT = "limit"
+ATTR_REFETCH = "refetch"
 
 # Service schema
 SERVICE_GET_TRIP_TRACKPOINTS_SCHEMA = vol.Schema(
@@ -64,6 +69,27 @@ SERVICE_PULL_OWNER_TRACKPOINTS_SCHEMA = vol.Schema(
         vol.Required(ATTR_VIN): cv.string,
         vol.Required(ATTR_TRIP_ID): cv.positive_int,
         vol.Required(ATTR_TRIP_REPORT_TIME): cv.positive_int,
+    }
+)
+
+SERVICE_PULL_OWNER_ROUTES_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_VIN): cv.string,
+        vol.Optional(ATTR_LIMIT): cv.positive_int,
+        vol.Optional(ATTR_REFETCH, default=False): cv.boolean,
+    }
+)
+
+SERVICE_GET_JOURNEY_TRIPS_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_VIN): cv.string,
+    }
+)
+
+SERVICE_GET_ROUTES_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_VIN): cv.string,
+        vol.Optional(ATTR_TRIP_ID): cv.positive_int,
     }
 )
 
@@ -311,6 +337,66 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             f"No vehicle with owner credentials configured for VIN {vin}"
         )
 
+    async def async_pull_owner_routes(call: ServiceCall) -> ServiceResponse:
+        """Batch-pull every trip's route via the owner account (one phone bump)."""
+        vin = call.data.get(ATTR_VIN)
+        limit = call.data.get(ATTR_LIMIT)
+        refetch = call.data.get(ATTR_REFETCH, False)
+
+        results: list[dict] = []
+        for entry_id, coord in hass.data[DOMAIN].items():
+            if entry_id.startswith("_") or not isinstance(coord, ZeekrCoordinator):
+                continue
+            if not coord.has_owner_credentials():
+                continue
+            vins = [vin] if vin else [v.vin for v in coord.vehicles]
+            for one_vin in vins:
+                if not coord.get_vehicle_by_vin(one_vin):
+                    continue
+                results.append(
+                    await coord.async_pull_owner_routes(one_vin, limit, refetch)
+                )
+
+        if not results:
+            raise HomeAssistantError(
+                "No vehicle with owner credentials configured for the routes "
+                "pull" + (f" (VIN {vin})" if vin else "")
+            )
+        return {"results": results}
+
+    async def async_get_journey_trips(call: ServiceCall) -> ServiceResponse:
+        """Return all stored journey trips (past the attribute cap). No bump."""
+        vin = call.data.get(ATTR_VIN)
+
+        trips_by_vin: dict[str, list] = {}
+        for entry_id, coord in hass.data[DOMAIN].items():
+            if entry_id.startswith("_") or not isinstance(coord, ZeekrCoordinator):
+                continue
+            vins = [vin] if vin else [v.vin for v in coord.vehicles]
+            for one_vin in vins:
+                if not coord.get_vehicle_by_vin(one_vin):
+                    continue
+                data = (coord.data or {}).get(one_vin, {})
+                trips_by_vin[one_vin] = journey_trips(data.get("journeyLog"))
+        return {"trips_by_vin": trips_by_vin}
+
+    async def async_get_routes(call: ServiceCall) -> ServiceResponse:
+        """Return cached routes (no phone bump) for the map overlay."""
+        vin = call.data[ATTR_VIN]
+        trip_id = call.data.get(ATTR_TRIP_ID)
+
+        for entry_id, coord in hass.data[DOMAIN].items():
+            if entry_id.startswith("_") or not isinstance(coord, ZeekrCoordinator):
+                continue
+            if not coord.get_vehicle_by_vin(vin):
+                continue
+            if trip_id is not None:
+                route = coord.cached_route(vin, trip_id)
+                return {"vin": vin, "routes": [route] if route else []}
+            return {"vin": vin, "routes": list(coord.cached_routes(vin).values())}
+
+        raise HomeAssistantError(f"Vehicle with VIN {vin} not found")
+
     # Only register if not already registered
     if not hass.services.has_service(DOMAIN, SERVICE_GET_TRIP_TRACKPOINTS):
         hass.services.async_register(
@@ -346,6 +432,40 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "Registered service: %s.%s", DOMAIN, SERVICE_PULL_OWNER_TRACKPOINTS
         )
 
+    if not hass.services.has_service(DOMAIN, SERVICE_PULL_OWNER_ROUTES):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_PULL_OWNER_ROUTES,
+            async_pull_owner_routes,
+            schema=SERVICE_PULL_OWNER_ROUTES_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+        _LOGGER.debug(
+            "Registered service: %s.%s", DOMAIN, SERVICE_PULL_OWNER_ROUTES
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_GET_JOURNEY_TRIPS):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_GET_JOURNEY_TRIPS,
+            async_get_journey_trips,
+            schema=SERVICE_GET_JOURNEY_TRIPS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+        _LOGGER.debug(
+            "Registered service: %s.%s", DOMAIN, SERVICE_GET_JOURNEY_TRIPS
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_GET_ROUTES):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_GET_ROUTES,
+            async_get_routes,
+            schema=SERVICE_GET_ROUTES_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+        _LOGGER.debug("Registered service: %s.%s", DOMAIN, SERVICE_GET_ROUTES)
+
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Handle removal of an entry."""
@@ -373,6 +493,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.debug(
             "Unregistered service: %s.%s", DOMAIN, SERVICE_PULL_OWNER_TRACKPOINTS
         )
+        for svc in (
+            SERVICE_PULL_OWNER_ROUTES,
+            SERVICE_GET_JOURNEY_TRIPS,
+            SERVICE_GET_ROUTES,
+        ):
+            hass.services.async_remove(DOMAIN, svc)
+            _LOGGER.debug("Unregistered service: %s.%s", DOMAIN, svc)
 
     return unloaded
 
