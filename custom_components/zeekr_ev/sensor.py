@@ -1346,21 +1346,17 @@ class ZeekrRoutesCachedSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        """The cached trip ids (ints where possible), trimmed to the budget."""
+        """Cached route keys ("<reportTime>_<tripId>"), newest first.
+
+        Trip ids alone repeat across days, so the key pairs them with the
+        report time. Report times are equal-length epoch ms, so a string sort
+        is chronological. Trimmed to stay well under the attribute budget.
+        """
         routes = self.coordinator.cached_routes(self.vin)
         if not routes:
             return {}
-        ids: list = []
-        for key in routes:
-            try:
-                ids.append(int(key))
-            except (TypeError, ValueError):
-                ids.append(key)
-        if all(isinstance(i, int) for i in ids):
-            ids.sort(reverse=True)
-        else:
-            ids.sort(key=str)
-        return {"vin": self.vin, "trip_ids": ids[:500], "count": len(routes)}
+        keys = sorted((str(k) for k in routes), reverse=True)
+        return {"vin": self.vin, "route_keys": keys[:300], "count": len(routes)}
 
     @property
     def device_info(self):

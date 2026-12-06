@@ -90,6 +90,8 @@ SERVICE_GET_ROUTES_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_VIN): cv.string,
         vol.Optional(ATTR_TRIP_ID): cv.positive_int,
+        # Trip ids repeat across days; the report time pins the exact trip.
+        vol.Optional(ATTR_TRIP_REPORT_TIME): cv.positive_int,
     }
 )
 
@@ -451,7 +453,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             if not coord.get_vehicle_by_vin(vin):
                 continue
             if trip_id is not None:
-                route = coord.cached_route(vin, trip_id)
+                route = coord.cached_route(
+                    vin, trip_id, call.data.get(ATTR_TRIP_REPORT_TIME)
+                )
                 return {"vin": vin, "routes": [route] if route else []}
             return {"vin": vin, "routes": list(coord.cached_routes(vin).values())}
 

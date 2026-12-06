@@ -1344,7 +1344,7 @@ async def test_pull_owner_routes_batch_caches_all_in_one_login():
         owner_client.login.assert_called_once()
         assert owner_vehicle.get_trip_trackpoints.call_count == 2
         assert coordinator.cached_route(vin, 10)["count"] == 2
-        assert set(coordinator.cached_routes(vin)) == {"10", "11"}
+        assert set(coordinator.cached_routes(vin)) == {"1000_10", "1100_11"}
 
         # Re-running skips already-cached trips: no new login, no fetches.
         owner_vehicle.get_trip_trackpoints.reset_mock()
@@ -1352,6 +1352,74 @@ async def test_pull_owner_routes_batch_caches_all_in_one_login():
         assert again["fetched"] == 0
         assert again["cached_total"] == 2
         owner_vehicle.get_trip_trackpoints.assert_not_called()
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_routes_with_repeating_trip_ids_do_not_collide():
+    """tripId restarts daily: two trips #1 on different days keep own routes."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+    coordinator._owner_journey = {
+        vin: {
+            "total": 2,
+            "data": [
+                {"tripId": 1, "reportTime": 2000, "startTime": 2000},  # today
+                {"tripId": 1, "reportTime": 1000, "startTime": 1000},  # yesterday
+            ],
+        }
+    }
+
+    def trackpoints(report_time, trip_id):
+        # A different place per trip so a mix-up would be visible.
+        lat = -37.0 if report_time == 2000 else -38.0
+        return {"list": [{"latitude": lat, "longitude": 147.0},
+                         {"latitude": lat + 0.1, "longitude": 147.1}]}
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin, get_trip_trackpoints=MagicMock(side_effect=trackpoints)
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        result = await coordinator.async_pull_owner_routes(vin)
+        assert result["fetched"] == 2
+        assert result["cached_total"] == 2
+        today = coordinator.cached_route(vin, 1, 2000)
+        yesterday = coordinator.cached_route(vin, 1, 1000)
+        assert today["points"][0]["lat"] == -37.0
+        assert yesterday["points"][0]["lat"] == -38.0
+        # Without a report time, the most recent trip #1 wins.
+        assert coordinator.cached_route(vin, 1) is today
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_init_rekeys_routes_stored_by_bare_trip_id():
+    """Routes saved by older versions (keyed by tripId) are re-keyed on load."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    legacy_route = {"trip_id": 3, "trip_report_time": 5000, "points": [], "count": 0}
+    coordinator._owner_routes_store.async_load = AsyncMock(
+        return_value={"routes": {vin: {"3": legacy_route}}, "last": {vin: "3"}}
+    )
+    coordinator.hass.async_add_executor_job = AsyncMock(return_value="x")
+
+    try:
+        await coordinator.async_init_stats()
+        assert set(coordinator.cached_routes(vin)) == {"5000_3"}
+        assert coordinator.cached_route(vin, 3, 5000) == legacy_route
+        # The old bare-id "last" pointer still resolves.
+        assert coordinator.last_route(vin) == legacy_route
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
