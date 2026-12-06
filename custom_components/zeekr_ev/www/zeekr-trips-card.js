@@ -391,10 +391,16 @@ class ZeekrTripsCard extends HTMLElement {
   }
 }
 
-customElements.define("zeekr-trips-card", ZeekrTripsCard);
+// Guard against double-loading (e.g. the bundled auto-registered copy plus an
+// older manually-added /local/ resource): define() throws on a duplicate.
+if (!customElements.get("zeekr-trips-card")) {
+  customElements.define("zeekr-trips-card", ZeekrTripsCard);
+}
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "zeekr-trips-card",
-  name: "Zeekr Trips",
-  description: "Filterable trip list with a map that overlays cached routes.",
-});
+if (!window.customCards.some((c) => c.type === "zeekr-trips-card")) {
+  window.customCards.push({
+    type: "zeekr-trips-card",
+    name: "Zeekr Trips",
+    description: "Filterable trip list with a map that overlays cached routes.",
+  });
+}
