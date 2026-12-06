@@ -1423,3 +1423,88 @@ async def test_init_rekeys_routes_stored_by_bare_trip_id():
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
+
+
+def _adaptive_coordinator(vehicle):
+    client = MockClient([vehicle])
+    hass = DummyHass()
+    with patch(
+        "homeassistant.helpers.update_coordinator.DataUpdateCoordinator.__init__",
+        side_effect=mock_data_update_coordinator_init,
+        autospec=True,
+    ):
+        coordinator = ZeekrCoordinator(hass, client, DummyConfig())
+    coordinator.request_stats = MagicMock()
+    coordinator.request_stats.async_inc_request = AsyncMock()
+    coordinator.request_stats.async_inc_invoke = AsyncMock()
+    return coordinator
+
+
+@pytest.mark.asyncio
+async def test_smart_polling_skips_secondaries_while_asleep():
+    """Asleep and unplugged: second sleeping poll is status-only, data carried."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.return_value = {
+        "basicVehicleStatus": {"usageMode": "0", "engineStatus": "engine-off"},
+        "additionalVehicleStatus": {
+            "electricVehicleStatus": {"statusOfChargerConnection": "0", "chargerState": "0"}
+        },
+    }
+    vehicle.get_remote_control_state.return_value = {"remote": "ok"}
+    vehicle.get_charging_status.return_value = {"status": "idle"}
+    vehicle.get_charging_limit.return_value = {"soc": "800"}
+    vehicle.get_charge_plan.return_value = {"startTime": "00:00"}
+    vehicle.get_travel_plan.return_value = {"scheduledTime": "1"}
+    coordinator = _adaptive_coordinator(vehicle)
+    try:
+        await coordinator._async_update_data()  # first poll: full
+        assert vehicle.get_charging_limit.call_count == 1
+        data = await coordinator._async_update_data()  # asleep: status only
+        assert vehicle.get_status.call_count == 2
+        assert vehicle.get_charging_limit.call_count == 1
+        assert vehicle.get_remote_control_state.call_count == 1
+        assert data[vin]["chargingLimit"]["soc"] == "800"
+        assert data[vin]["chargePlan"]["startTime"] == "00:00"
+        assert data[vin]["additionalVehicleStatus"]["remoteControlState"]["remote"] == "ok"
+        assert data[vin]["chargingStatus"]["status"] == "idle"
+
+        # A command forces the next poll to be full again.
+        await coordinator.async_inc_invoke()
+        await coordinator._async_update_data()
+        assert vehicle.get_charging_limit.call_count == 2
+
+        # So does the Poll Vehicle Data button.
+        coordinator.poll_planner._force_full_until = 0
+        coordinator.request_full_poll(vin)
+        await coordinator._async_update_data()
+        assert vehicle.get_charging_limit.call_count == 3
+        await coordinator._async_update_data()
+        assert vehicle.get_charging_limit.call_count == 3
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_driving_switches_to_driving_interval():
+    from datetime import timedelta
+
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.return_value = {
+        "basicVehicleStatus": {"usageMode": "13", "engineStatus": "engine-running", "speed": "50"}
+    }
+    coordinator = _adaptive_coordinator(vehicle)
+    try:
+        assert coordinator.update_interval == timedelta(minutes=60)
+        await coordinator._async_update_data()
+        assert coordinator.update_interval == timedelta(seconds=60)
+        vehicle.get_status.return_value = {
+            "basicVehicleStatus": {"usageMode": "1", "engineStatus": "engine-off", "speed": "0"}
+        }
+        await coordinator._async_update_data()
+        assert coordinator.update_interval == timedelta(minutes=60)
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()

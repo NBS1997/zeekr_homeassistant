@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from math import isfinite
+from time import time
 
 from homeassistant.components.number import (
     NumberDeviceClass,
@@ -18,7 +19,9 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import restore_state
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
+from . import command_result
 from .const import DOMAIN, VTM_MAX_DURATION, VTM_MIN_DURATION
 from .coordinator import ZeekrCoordinator
 from .remote import async_remote_control
@@ -207,6 +210,17 @@ class ZeekrChargingLimitNumber(ZeekrEntity, RestoreNumber):
         self._attr_name = "Charging Limit"
         self._attr_unique_id = f"{vin}_charging_limit"
         self._attr_native_value: float | None = None
+        # Outcome of the last limit command, as the car reported it (not just
+        # whether the cloud queued it). See command_result.py.
+        self._last_command: dict | None = None
+        self._confirm_task: asyncio.Task | None = None
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        """The last limit command and what the car reported back for it."""
+        if not self._last_command:
+            return None
+        return {f"last_command_{k}": v for k, v in self._last_command.items()}
 
     @property
     def native_value(self) -> float | None:
@@ -260,6 +274,12 @@ class ZeekrChargingLimitNumber(ZeekrEntity, RestoreNumber):
             ]
         }
 
+        previous_soc = (
+            (self.coordinator.data or {}).get(self.vin, {})
+            .get("chargingLimit", {})
+            .get("soc")
+        )
+        sent_ts = time()
         await async_remote_control(
             self.hass,
             self.coordinator,
@@ -273,19 +293,91 @@ class ZeekrChargingLimitNumber(ZeekrEntity, RestoreNumber):
 
         # Reflect the new target immediately (native_value prefers the
         # coordinator value, which would otherwise snap back to the old SoC),
-        # then reconcile from the backend after a short delay — an immediate
-        # poll can still return the previous SoC before the car applies it.
+        # then confirm it from the car: an immediate poll can still return the
+        # previous SoC before the car applies it.
         self.coordinator.data.setdefault(self.vin, {}).setdefault("chargingLimit", {})[
             "soc"
         ] = soc_value
         self._attr_native_value = value
+        self._last_command = {
+            "value": value,
+            "at": dt_util.utcnow().isoformat(),
+            "confirmed": None,
+            "reported_value": None,
+            "reported_at": None,
+            "checks": 0,
+        }
         self.async_write_ha_state()
 
-        async def _reconcile() -> None:
-            await asyncio.sleep(10)
+        # A newer command supersedes the confirmation of an older one.
+        if self._confirm_task is not None and not self._confirm_task.done():
+            self._confirm_task.cancel()
+        self._confirm_task = self.hass.async_create_task(
+            self._async_confirm(vehicle, value, soc_value, sent_ts, previous_soc)
+        )
+
+    async def _async_confirm(
+        self,
+        vehicle,
+        value: float,
+        soc_value: int,
+        sent_ts: float,
+        previous_soc: object,
+    ) -> None:
+        """Re-read getLatestSoc until the car reports the new limit."""
+        outcome = self._last_command or {}
+        result: dict = {"confirmed": False, "reported_soc": None, "reported_at": None}
+        latest: dict | None = None
+        for delay in command_result.CHARGE_LIMIT_CONFIRM_DELAYS:
+            await asyncio.sleep(delay)
+            outcome["checks"] = outcome.get("checks", 0) + 1
+            try:
+                data = await self.hass.async_add_executor_job(
+                    vehicle.get_charging_limit
+                )
+            except Exception as err:  # noqa: BLE001 - keep trying
+                _LOGGER.debug("Charging limit confirm read failed: %s", err)
+                continue
+            result = command_result.check_charging_limit(
+                data, soc_value, sent_ts, previous_soc
+            )
+            if isinstance(data, dict):
+                latest = data
+            if result["confirmed"]:
+                break
+
+        reported = result["reported_soc"]
+        outcome.update(
+            confirmed=result["confirmed"],
+            reported_value=reported / 10 if isinstance(reported, int) else None,
+            reported_at=result["reported_at"],
+        )
+        self._last_command = outcome
+
+        if result["confirmed"] and latest is not None:
+            self.coordinator.data.setdefault(self.vin, {})["chargingLimit"] = latest
+            self.async_write_ha_state()
+        else:
+            _LOGGER.warning(
+                "Charging limit %s%% for %s was accepted by the cloud but the car "
+                "has not reported it (last reported %s at %s)",
+                f"{value:g}",
+                self.vin,
+                outcome["reported_value"],
+                outcome["reported_at"],
+            )
+            # Let the car's real value win over the optimistic one.
             await self.coordinator.async_request_refresh()
 
-        self.hass.async_create_task(_reconcile())
+        self.hass.bus.async_fire(
+            command_result.EVENT_COMMAND_RESULT,
+            {
+                "vin": self.vin,
+                "entity_id": self.entity_id,
+                "command": "charging_limit",
+                **outcome,
+            },
+        )
 
 
 class ZeekrRefrigerationBoxDurationNumber(

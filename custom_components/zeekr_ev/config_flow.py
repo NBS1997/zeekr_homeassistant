@@ -17,7 +17,15 @@ from .const import (
     CONF_OWNER_USERNAME,
     CONF_PASSWORD,
     CONF_PASSWORD_PUBLIC_KEY,
+    CONF_COMMAND_HEARTBEAT,
+    CONF_DRIVING_POLLING_INTERVAL,
     CONF_POLLING_INTERVAL,
+    CONF_SLEEP_FULL_REFRESH_INTERVAL,
+    CONF_SMART_POLLING,
+    DEFAULT_COMMAND_HEARTBEAT,
+    DEFAULT_DRIVING_POLLING_INTERVAL,
+    DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
+    DEFAULT_SMART_POLLING,
     CONF_PROD_SECRET,
     CONF_USERNAME,
     CONF_VIN_IV,
@@ -418,6 +426,30 @@ class ZeekrEVAPIOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_POLLING_INTERVAL,
                         default=data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL),
                     ): int,
+                    vol.Optional(
+                        CONF_DRIVING_POLLING_INTERVAL,
+                        default=data.get(
+                            CONF_DRIVING_POLLING_INTERVAL,
+                            DEFAULT_DRIVING_POLLING_INTERVAL,
+                        ),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                    vol.Optional(
+                        CONF_SMART_POLLING,
+                        default=data.get(CONF_SMART_POLLING, DEFAULT_SMART_POLLING),
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_SLEEP_FULL_REFRESH_INTERVAL,
+                        default=data.get(
+                            CONF_SLEEP_FULL_REFRESH_INTERVAL,
+                            DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
+                        ),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=1)),
+                    vol.Optional(
+                        CONF_COMMAND_HEARTBEAT,
+                        default=data.get(
+                            CONF_COMMAND_HEARTBEAT, DEFAULT_COMMAND_HEARTBEAT
+                        ),
+                    ): selector.BooleanSelector(),
                     vol.Optional(
                         CONF_HMAC_ACCESS_KEY,
                         default=data.get(CONF_HMAC_ACCESS_KEY, ""),

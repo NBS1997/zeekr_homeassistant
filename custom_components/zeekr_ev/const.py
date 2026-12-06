@@ -67,6 +67,10 @@ CONF_PROD_SECRET = "prod_secret"
 CONF_VIN_KEY = "vin_key"
 CONF_VIN_IV = "vin_iv"
 CONF_POLLING_INTERVAL = "polling_interval"
+CONF_DRIVING_POLLING_INTERVAL = "driving_polling_interval"
+CONF_SMART_POLLING = "smart_polling"
+CONF_SLEEP_FULL_REFRESH_INTERVAL = "sleep_full_refresh_interval"
+CONF_COMMAND_HEARTBEAT = "command_heartbeat"
 CONF_USE_LOCAL_API = "use_local_api"
 CONF_DRIVE_SIDE = "drive_side"
 DRIVE_SIDE_LHD = "lhd"
@@ -75,6 +79,14 @@ DRIVE_SIDE_RHD = "rhd"
 # Defaults
 DEFAULT_NAME = DOMAIN
 DEFAULT_POLLING_INTERVAL = 5  # minutes
+# Faster interval while the car is on/moving; 0 disables (see polling.py).
+DEFAULT_DRIVING_POLLING_INTERVAL = 60  # seconds
+# While the car is in deep sleep and unplugged, fetch only the main status and
+# refresh the other endpoints at least this often.
+DEFAULT_SMART_POLLING = True
+DEFAULT_SLEEP_FULL_REFRESH_INTERVAL = 60  # minutes
+# Send the app/hb "online device" heartbeat before each command (heartbeat.py).
+DEFAULT_COMMAND_HEARTBEAT = True
 
 # Refrigeration-box protocol bounds
 VTM_COOL_MIN_TEMP = -15
