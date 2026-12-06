@@ -312,7 +312,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.request_stats.async_shutdown()
 
     if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
+        # Defensive: a prior setup that failed at first_refresh never reached
+        # the line that registers the coordinator, so the key may be absent.
+        hass.data[DOMAIN].pop(entry.entry_id, None)
 
     # Unregister services if no more entries
     remaining_entries = [

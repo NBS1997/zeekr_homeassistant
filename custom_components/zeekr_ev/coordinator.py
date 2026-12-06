@@ -299,6 +299,13 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         super().__init__(
             hass,
             _LOGGER,
+            # Pass the entry explicitly: async_reload_entry calls
+            # async_setup_entry directly (outside HA's setup context), so the
+            # config_entries.current_entry contextvar is unset there. Without
+            # this, coordinator.config_entry is None and
+            # async_config_entry_first_refresh raises ConfigEntryError on every
+            # options save / reload.
+            config_entry=self.entry,
             name=DOMAIN,
             update_interval=timedelta(minutes=polling_interval),
         )
