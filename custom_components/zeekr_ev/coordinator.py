@@ -513,22 +513,22 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         return vehicle.vin, vehicle_data
 
     async def _async_slow_extras(self, vin: str) -> dict[str, object]:
-        """Data usage and share info, fetched at most every SLOW_FETCH_INTERVAL.
+        """Extra endpoints from extras.EXTRA_FETCHES, each on its own cadence.
 
-        These change over hours, so polling them every few minutes would only
-        add load. A failed fetch keeps the previous value for one more interval
-        (so a blip doesn't blank the sensors) and is not retried until the
-        interval passes again, so an endpoint that refuses this account (e.g.
-        share info on an owner account) costs one request per interval.
+        Slow ones (data usage, share info, V2L limit) change over hours, so
+        they are fetched at most every SLOW_FETCH_INTERVAL; live ones (power
+        mode, seat heating) every poll. A failed fetch keeps the previous value
+        for one more interval (so a blip doesn't blank the sensors) and is not
+        retried until the interval passes again, so an endpoint that refuses
+        this account (e.g. share info on an owner account) costs one request
+        per interval.
         """
         out: dict[str, object] = {}
         now = monotonic()
-        interval = extras.SLOW_FETCH_INTERVAL.total_seconds()
         cache = self._slow_cache.setdefault(vin, {})
-        for name, fetch in (
-            ("dataUsage", extras.fetch_data_usage),
-            ("shareInfo", extras.fetch_share_info),
-        ):
+        for name, fetch_name, every in extras.EXTRA_FETCHES:
+            fetch = getattr(extras, fetch_name)
+            interval = every.total_seconds()
             cached = cache.get(name)
             if cached is None or now - cached[0] >= interval:
                 try:

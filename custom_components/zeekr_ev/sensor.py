@@ -619,7 +619,105 @@ async def async_setup_entry(
             )
         entities.append(ZeekrShareExpirySensor(coordinator, vin))
 
+        # Power mode code (extras.py, every poll). Code meanings unconfirmed:
+        # 0 seen with the car parked and locked.
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "power_mode",
+                "Power Mode",
+                lambda d: (d.get("powerMode") or {}).get("code"),
+                None,
+                None,
+                None,
+            )
+        )
+        # Seat heating levels 0-3 (extras.py, every poll)
+        for seat, label in (
+            ("driver", "Driver"),
+            ("passenger", "Passenger"),
+            ("rear_left", "Rear Left"),
+            ("rear_right", "Rear Right"),
+        ):
+            entities.append(
+                ZeekrSensor(
+                    coordinator,
+                    vin,
+                    f"seat_heat_level_{seat}",
+                    f"{label} Seat Heating Level",
+                    lambda d, s=seat: (
+                        (d.get("cabinClimate") or {}).get("seatHeatLevel") or {}
+                    ).get(s),
+                    None,
+                    None,
+                    SensorStateClass.MEASUREMENT,
+                )
+            )
+        # V2L: cut-off SoC (extras.py, slow) and live output from the status
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_discharge_limit",
+                "V2L Discharge Limit",
+                lambda d: (d.get("dischargeLimit") or {}).get("soc"),
+                PERCENTAGE,
+                SensorDeviceClass.BATTERY,
+                None,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_output_voltage",
+                "V2L Output Voltage",
+                lambda d: _as_number(_ev_status(d).get("disChargeUAct")),
+                UnitOfElectricPotential.VOLT,
+                SensorDeviceClass.VOLTAGE,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_output_current",
+                "V2L Output Current",
+                lambda d: _as_number(_ev_status(d).get("disChargeIAct")),
+                UnitOfElectricCurrent.AMPERE,
+                SensorDeviceClass.CURRENT,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_output_power",
+                "V2L Output Power",
+                _v2l_power_kw,
+                UnitOfPower.KILO_WATT,
+                SensorDeviceClass.POWER,
+            )
+        )
+
     async_add_entities(entities)
+
+
+def _ev_status(data: dict) -> dict:
+    return (data.get("additionalVehicleStatus") or {}).get(
+        "electricVehicleStatus"
+    ) or {}
+
+
+def _v2l_power_kw(data: dict) -> float | None:
+    """V2L output power = discharge volts x amps, in kW."""
+    ev = _ev_status(data)
+    volts = _as_number(ev.get("disChargeUAct"))
+    amps = _as_number(ev.get("disChargeIAct"))
+    if volts is None or amps is None:
+        return None
+    return round(volts * amps / 1000, 2)
 
 
 class ZeekrSensor(CoordinatorEntity, SensorEntity):

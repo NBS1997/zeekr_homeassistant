@@ -206,3 +206,104 @@ async def test_extra_sensors_unknown_without_data(monkeypatch):
     assert sensors["data_plan_remaining"].native_value is None
     assert sensors["share_expires"].native_value is None
     assert sensors["share_expires"].extra_state_attributes is None
+
+
+# --- power mode / seat heating / V2L ----------------------------------------
+
+def _ok(data):
+    return {"code": "000000", "success": True, "data": data}
+
+
+def test_parse_power_mode():
+    from custom_components.zeekr_ev.extras import parse_power_mode
+
+    assert parse_power_mode(_ok({"powerMode": "0"})) == {"code": 0}
+    assert parse_power_mode(_ok({"powerMode": "2"})) == {"code": 2}
+    assert parse_power_mode(_ok({"powerMode": ""})) is None
+    assert parse_power_mode({"success": False}) is None
+
+
+def test_parse_cabin_climate_seat_heat_levels():
+    from custom_components.zeekr_ev.extras import parse_cabin_climate
+
+    resp = _ok({
+        "airConditioner": None,
+        "vehicleStatus": {"climateStatus": {
+            "interiorTemp": 26.6, "drvHeatLv": 3, "passHeatLv": 0,
+            "rlHeatLv": "1", "rrHeatLv": None,
+        }},
+    })
+    assert parse_cabin_climate(resp) == {"seatHeatLevel": {
+        "driver": 3, "passenger": 0, "rear_left": 1, "rear_right": None}}
+    assert parse_cabin_climate(_ok({"vehicleStatus": None})) is None
+    assert parse_cabin_climate(_ok({"vehicleStatus": {"climateStatus": {}}})) is None
+
+
+def test_parse_discharge_soc():
+    from custom_components.zeekr_ev.extras import parse_discharge_soc
+
+    out = parse_discharge_soc(_ok({"soc": "20", "socTime": "2026-12-06 01:15:19"}))
+    assert out == {"soc": 20.0, "updated": "2026-12-06 01:15:19"}
+    assert parse_discharge_soc(_ok({"soc": None})) is None
+
+
+@pytest.mark.asyncio
+async def test_live_extras_fetched_every_poll_slow_ones_not():
+    vehicle = _vehicle_with_journey_log("VIN1")
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator.vehicles = [vehicle]
+    power = MagicMock(return_value={"code": 0})
+    climate = MagicMock(return_value={"seatHeatLevel": {"driver": 2}})
+    v2l = MagicMock(return_value={"soc": 20.0})
+    clock = [1000.0]
+    with patch.object(extras, "fetch_data_usage", MagicMock(return_value=None)), \
+         patch.object(extras, "fetch_share_info", MagicMock(return_value=None)), \
+         patch.object(extras, "fetch_power_mode", power), \
+         patch.object(extras, "fetch_cabin_climate", climate), \
+         patch.object(extras, "fetch_discharge_soc", v2l), \
+         patch.object(coord_mod, "monotonic", lambda: clock[0]):
+        await coordinator._async_update_data()
+        clock[0] += 300
+        data = await coordinator._async_update_data()
+    assert power.call_count == 2 and climate.call_count == 2
+    assert v2l.call_count == 1
+    assert data["VIN1"]["powerMode"] == {"code": 0}
+    assert data["VIN1"]["cabinClimate"]["seatHeatLevel"]["driver"] == 2
+    assert data["VIN1"]["dischargeLimit"] == {"soc": 20.0}
+    if coordinator._unsub_reset:
+        coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_power_seat_and_v2l_sensors(monkeypatch):
+    from homeassistant.components.sensor import SensorDeviceClass
+
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "powerMode": {"code": 2},
+            "cabinClimate": {"seatHeatLevel": {
+                "driver": 3, "passenger": 0, "rear_left": None, "rear_right": 1}},
+            "dischargeLimit": {"soc": 20.0},
+            "additionalVehicleStatus": {"electricVehicleStatus": {
+                "disChargeUAct": "230.0", "disChargeIAct": "10.5"}},
+        },
+    )
+    assert sensors["power_mode"].native_value == 2
+    assert sensors["seat_heat_level_driver"].native_value == 3
+    assert sensors["seat_heat_level_passenger"].native_value == 0
+    assert sensors["seat_heat_level_rear_left"].native_value is None
+    assert sensors["seat_heat_level_rear_right"].native_value == 1
+    assert sensors["v2l_discharge_limit"].native_value == 20.0
+    assert sensors["v2l_output_voltage"].native_value == 230
+    assert sensors["v2l_output_current"].native_value == 10.5
+    assert sensors["v2l_output_power"].native_value == 2.42
+    assert sensors["v2l_output_power"].device_class == SensorDeviceClass.POWER
+
+
+@pytest.mark.asyncio
+async def test_power_seat_and_v2l_sensors_unknown_without_data(monkeypatch):
+    sensors = await _setup_sensors_for(monkeypatch, {"basicVehicleStatus": {}})
+    for key in ("power_mode", "seat_heat_level_driver", "v2l_discharge_limit",
+                "v2l_output_voltage", "v2l_output_current", "v2l_output_power"):
+        assert sensors[key].native_value is None, key

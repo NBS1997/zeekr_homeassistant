@@ -10,8 +10,18 @@ gateway:
   received; for a shared account it carries the share's ``expireTime`` and
   the granted ``function`` list.
 
-Both change slowly, so the coordinator fetches them on their own long cadence
-(``SLOW_FETCH_INTERVAL``), not every poll. Requests are signed with the
+Also, found in the 1.5.5 app and open to a shared account:
+
+* ``ms-vehicle-status/.../status/powerMode`` -- the car's power mode code
+  (not in the v1 status payload).
+* ``ms-app-bff/.../remoteControl/queryAirConSchedule`` -- climate schedule
+  plus a cabin-climate block with per-seat heat levels (``drvHeatLv`` etc.),
+  which the v1 status payload lacks.
+* ``ms-charge-manage/.../charge/getLatestDischargeSoc`` -- the V2L
+  discharge cut-off SoC.
+
+Each has its own cadence (``EXTRA_FETCHES``): live values every poll, slow
+ones every few hours. Requests are signed with the
 library's own network layer, so they look exactly like its other calls.
 """
 
@@ -25,8 +35,21 @@ SHARE_ACCEPT_LIST_PATH = (
     "ms-tsp-user-vehicle/api/v1.0/vehicle-shares/share/accept-list"
 )
 
-# Data usage and share expiry change over hours/days, not minutes.
+POWER_MODE_PATH = "ms-vehicle-status/api/v1.0/vehicle/status/powerMode"
+CABIN_CLIMATE_PATH = "ms-app-bff/api/v1.0/remoteControl/queryAirConSchedule"
+DISCHARGE_SOC_PATH = "ms-charge-manage/api/v1.0/charge/getLatestDischargeSoc"
+
+# Data usage, share expiry and the V2L limit change over hours/days.
 SLOW_FETCH_INTERVAL = timedelta(hours=6)
+# Power mode and seat heating are live state: fetch on every poll.
+EVERY_POLL = timedelta(0)
+
+SEAT_HEAT_FIELDS = {
+    "driver": "drvHeatLv",
+    "passenger": "passHeatLv",
+    "rear_left": "rlHeatLv",
+    "rear_right": "rrHeatLv",
+}
 
 
 def _join(base: str, path: str) -> str:
@@ -107,3 +130,76 @@ def fetch_data_usage(client: Any, vin: str) -> dict | None:
 def fetch_share_info(client: Any, vin: str) -> dict | None:
     """Blocking: fetch + parse this VIN's received share. Run in the executor."""
     return parse_share_info(_signed_get(client, vin, SHARE_ACCEPT_LIST_PATH), vin)
+
+
+def _to_float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_int(value: Any) -> int | None:
+    number = _to_float(value)
+    return None if number is None else int(number)
+
+
+def parse_power_mode(resp: Any) -> dict | None:
+    """``{"powerMode": "0"}`` -> ``{"code": 0}``. Meaning of codes unconfirmed."""
+    data = _ok_data(resp)
+    if not isinstance(data, dict):
+        return None
+    code = _to_int(data.get("powerMode"))
+    return None if code is None else {"code": code}
+
+
+def parse_cabin_climate(resp: Any) -> dict | None:
+    """Seat heat levels (0-3) from the climate-schedule response."""
+    data = _ok_data(resp)
+    if not isinstance(data, dict):
+        return None
+    climate = (data.get("vehicleStatus") or {}).get("climateStatus")
+    if not isinstance(climate, dict):
+        return None
+    levels = {seat: _to_int(climate.get(field))
+              for seat, field in SEAT_HEAT_FIELDS.items()}
+    if all(v is None for v in levels.values()):
+        return None
+    return {"seatHeatLevel": levels}
+
+
+def parse_discharge_soc(resp: Any) -> dict | None:
+    """V2L discharge limit: ``{"soc": "20", "socTime": "..."}``."""
+    data = _ok_data(resp)
+    if not isinstance(data, dict):
+        return None
+    soc = _to_float(data.get("soc"))
+    if soc is None:
+        return None
+    return {"soc": soc, "updated": data.get("socTime")}
+
+
+def fetch_power_mode(client: Any, vin: str) -> dict | None:
+    """Blocking: fetch + parse power mode. Run in the executor."""
+    return parse_power_mode(_signed_get(client, vin, POWER_MODE_PATH))
+
+
+def fetch_cabin_climate(client: Any, vin: str) -> dict | None:
+    """Blocking: fetch + parse seat heat levels. Run in the executor."""
+    return parse_cabin_climate(_signed_get(client, vin, CABIN_CLIMATE_PATH))
+
+
+def fetch_discharge_soc(client: Any, vin: str) -> dict | None:
+    """Blocking: fetch + parse the V2L discharge limit. Run in the executor."""
+    return parse_discharge_soc(_signed_get(client, vin, DISCHARGE_SOC_PATH))
+
+
+# (data key, fetch function name, interval). Looked up by name at call time
+# so tests can patch the module's functions.
+EXTRA_FETCHES: tuple[tuple[str, str, timedelta], ...] = (
+    ("dataUsage", "fetch_data_usage", SLOW_FETCH_INTERVAL),
+    ("shareInfo", "fetch_share_info", SLOW_FETCH_INTERVAL),
+    ("dischargeLimit", "fetch_discharge_soc", SLOW_FETCH_INTERVAL),
+    ("powerMode", "fetch_power_mode", EVERY_POLL),
+    ("cabinClimate", "fetch_cabin_climate", EVERY_POLL),
+)
