@@ -1021,12 +1021,18 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
                 break
             trips.append(entry)
 
-        return {
+        attributes = {
             "vin": self.vin,
             "trips": trips,
             "displayed_trips": len(trips),
             "total_trips": journey_log.get("total", 0),
         }
+        # Present only when the data came from a manual owner-account pull, so
+        # the dashboard can show how fresh the (otherwise owner-gated) trips are.
+        owner_pulled_at = data.get("journeyLogOwnerPulledAt")
+        if owner_pulled_at:
+            attributes["owner_pulled_at"] = owner_pulled_at
+        return attributes
 
     @property
     def device_info(self):

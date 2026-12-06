@@ -27,3 +27,19 @@ get_trip_trackpoints:
         number:
           min: 0
           mode: box
+
+refresh_journey_owner:
+  name: Refresh Journey Log (Owner)
+  description: >-
+    Pull the journey/trip log using the owner account (the trip endpoint is
+    owner-gated; the shared account is refused). This logs in once as the owner
+    account, which signs the owner's phone out of the Zeekr app. Owner
+    credentials must be set in the integration options.
+  fields:
+    vin:
+      name: VIN
+      description: "Limit the pull to one vehicle (default: all configured vehicles)"
+      required: false
+      example: "LXXXA1SXXXN022XXX"
+      selector:
+        text:

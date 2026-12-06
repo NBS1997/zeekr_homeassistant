@@ -27,6 +27,8 @@ async def async_setup_entry(
     """Set up Zeekr button entities."""
     coordinator: ZeekrCoordinator = hass.data[DOMAIN][entry.entry_id]
 
+    has_owner_creds = coordinator.has_owner_credentials()
+
     entities: list[ButtonEntity] = []
     for vehicle in coordinator.vehicles:
         entities.append(ZeekrForceUpdateButton(coordinator, vehicle.vin))
@@ -34,6 +36,10 @@ async def async_setup_entry(
         entities.append(ZeekrHonkFlashButton(coordinator, vehicle.vin))
         entities.append(ZeekrVentilateWindowsButton(coordinator, vehicle.vin))
         entities.append(ZeekrParkingComfortDisableButton(coordinator, vehicle.vin))
+        # Only offer the owner-account journey pull when owner creds are set;
+        # otherwise the button would always error on press.
+        if has_owner_creds:
+            entities.append(ZeekrPullOwnerJourneyButton(coordinator, vehicle.vin))
 
     async_add_entities(entities)
 
@@ -226,3 +232,26 @@ class ZeekrForceUpdateButton(ZeekrEntity, ButtonEntity):
         _LOGGER.info("Poll vehicle data requested for vehicle %s", self.vin)
         self.coordinator.latest_poll_time = datetime.now().isoformat()
         await self.coordinator.async_request_refresh()
+
+
+class ZeekrPullOwnerJourneyButton(ZeekrEntity, ButtonEntity):
+    """Pull the owner-gated journey log on demand (bumps the owner's phone).
+
+    The trip/trail endpoint is owner-gated, so the shared account HA polls with
+    is refused. Pressing this logs in once as the owner account to fetch the
+    trip history — which signs the owner's phone out of the Zeekr app — and
+    feeds it to the journey sensors. See coordinator.async_pull_owner_journey.
+    """
+
+    _attr_icon = "mdi:map-marker-path"
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the button."""
+        super().__init__(coordinator, vin)
+        self._attr_name = "Pull Journey Log (Owner)"
+        self._attr_unique_id = f"{vin}_pull_owner_journey"
+
+    async def async_press(self) -> None:
+        """Handle the button press."""
+        _LOGGER.info("Owner journey pull requested for vehicle %s", self.vin)
+        await self.coordinator.async_pull_owner_journey(self.vin)
