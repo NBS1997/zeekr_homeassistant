@@ -53,6 +53,12 @@ PLATFORMS = [BINARY_SENSOR, BUTTON, CLIMATE, COVER, DATETIME, DEVICE_TRACKER, LO
 CONF_ENABLED = "enabled"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
+# Optional owner-account credentials, used ONLY for on-demand journey-log pulls
+# (the trip/trail endpoint is owner-gated: the shared account HA normally logs
+# in with is refused with code 079001). Logging in as the owner bumps the
+# owner's phone out of the Zeekr app, so this is never used for routine polling.
+CONF_OWNER_USERNAME = "owner_username"
+CONF_OWNER_PASSWORD = "owner_password"
 CONF_COUNTRY_CODE = "country_code"
 CONF_HMAC_ACCESS_KEY = "hmac_access_key"
 CONF_HMAC_SECRET_KEY = "hmac_secret_key"

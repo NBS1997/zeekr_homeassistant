@@ -56,6 +56,8 @@
         "data": {
           "username": "Username",
           "password": "Password",
+          "owner_username": "Owner account username (optional)",
+          "owner_password": "Owner account password (optional)",
           "country_code": "Country code",
           "polling_interval": "Polling interval (minutes)",
           "hmac_access_key": "HMAC access key",
@@ -68,6 +70,7 @@
           "use_local_api": "Use local API (custom_components/zeekr_ev_api)"
         },
         "data_description": {
+          "owner_username": "Only needed for on-demand journey-log pulls (the trip history is owner-gated). Leave blank to disable the Pull Journey Log button. A pull signs the owner's phone out of the Zeekr app.",
           "use_local_api": "Enable to use the local zeekr_ev_api folder from custom_components. Disable to use an installed package (pip)."
         }
       }

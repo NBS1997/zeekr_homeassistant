@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta, datetime
+from datetime import timedelta, datetime, timezone
 import logging
 from math import isfinite
 from time import monotonic, time
 from typing import TYPE_CHECKING, Optional
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -18,7 +20,16 @@ import homeassistant.helpers.event as event
 
 
 from .const import (
+    CONF_COUNTRY_CODE,
+    CONF_HMAC_ACCESS_KEY,
+    CONF_HMAC_SECRET_KEY,
+    CONF_OWNER_PASSWORD,
+    CONF_OWNER_USERNAME,
+    CONF_PASSWORD_PUBLIC_KEY,
     CONF_POLLING_INTERVAL,
+    CONF_PROD_SECRET,
+    CONF_VIN_IV,
+    CONF_VIN_KEY,
     DEFAULT_POLLING_INTERVAL,
     DOMAIN,
     VTM_COOL_MAX_TEMP,
@@ -68,6 +79,24 @@ def _is_session_bumped(err: BaseException) -> bool:
     matched in the stringified error rather than on an exception type.
     """
     return SESSION_BUMPED_CODE in str(err)
+
+
+def journey_trips(journey_log: object) -> list:
+    """Trip rows from a journey-log block, tolerating both observed shapes.
+
+    ``ZeekrClient.get_journey_log`` documents the rows under ``list``, but live
+    owner responses have been observed to nest them under ``data`` instead
+    (with ``list`` absent or empty). Prefer whichever key holds a non-empty
+    list; an explicit ``null`` or a missing key yields an empty list, so
+    callers can ``len()`` the result safely.
+    """
+    if not isinstance(journey_log, dict):
+        return []
+    for key in ("list", "data"):
+        rows = journey_log.get(key)
+        if isinstance(rows, list) and rows:
+            return rows
+    return []
 
 
 def _payload(value, types) -> object | None:
@@ -258,6 +287,14 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # Slow-cadence extras (data usage, share info), per VIN and name:
         # (fetched_at monotonic, value, carried). See _async_slow_extras.
         self._slow_cache: dict[str, dict[str, tuple[float, object, bool]]] = {}
+        # Journey log pulled on demand from the owner account (the trip endpoint
+        # is owner-gated; the shared account is refused with 079001), per VIN,
+        # plus the pull timestamp. These override the shared account's empty
+        # journey log and persist until the next manual pull — deliberately
+        # outside the MAX_STALE_UPDATES carry-forward budget so they do not
+        # expire between pulls.
+        self._owner_journey: dict[str, dict] = {}
+        self._owner_journey_pulled_at: dict[str, str] = {}
         polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
         super().__init__(
             hass,
@@ -306,6 +343,124 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             if vehicle.vin == vin:
                 return vehicle
         return None
+
+    def _owner_credentials(self) -> tuple[str, str] | None:
+        """Return (username, password) for the owner account, if configured."""
+        data = self.entry.data
+        username = (data.get(CONF_OWNER_USERNAME) or "").strip()
+        password = data.get(CONF_OWNER_PASSWORD) or ""
+        if not username or not password:
+            return None
+        return username, password
+
+    def has_owner_credentials(self) -> bool:
+        """Whether owner-account credentials are configured for journey pulls."""
+        return self._owner_credentials() is not None
+
+    def _build_owner_client(self) -> ZeekrClient:
+        """Construct a fresh, unauthenticated owner-account client.
+
+        Reuses the exact ZeekrClient class the shared client is an instance of
+        (local vs. installed package) and the same app-level secrets from the
+        config entry; only the account username/password differ. Kept as a
+        separate seam so tests can substitute a stub. Blocking — call via the
+        executor.
+        """
+        creds = self._owner_credentials()
+        if creds is None:
+            raise HomeAssistantError(
+                "Owner account credentials are not configured; set them in the "
+                "integration options to pull the journey log."
+            )
+        owner_username, owner_password = creds
+        data = self.entry.data
+        client_cls = type(self.client)
+        return client_cls(
+            username=owner_username,
+            password=owner_password,
+            country_code=data.get(CONF_COUNTRY_CODE, ""),
+            hmac_access_key=data.get(CONF_HMAC_ACCESS_KEY, ""),
+            hmac_secret_key=data.get(CONF_HMAC_SECRET_KEY, ""),
+            password_public_key=data.get(CONF_PASSWORD_PUBLIC_KEY, ""),
+            prod_secret=data.get(CONF_PROD_SECRET, ""),
+            vin_key=data.get(CONF_VIN_KEY, ""),
+            vin_iv=data.get(CONF_VIN_IV, ""),
+            logger=_LOGGER,
+        )
+
+    async def async_pull_owner_journey(self, vin: str | None = None) -> dict:
+        """Pull the journey log via the owner account (one-shot, on demand).
+
+        The trip/trail endpoint is owner-gated, so the shared account HA polls
+        with is refused (079001). This logs in as the owner account — which
+        bumps the owner's phone out of the Zeekr app (single session per
+        account) — fetches the journey log for the requested VIN (or every
+        known vehicle), stores it in a persistent per-VIN slot that overrides
+        the shared account's empty journey log until the next pull, and updates
+        the journey entities. The owner session is not retained.
+
+        Returns a summary {vin: trip_count}. Raises HomeAssistantError if owner
+        credentials are missing or the pull fails.
+        """
+        client = await self.hass.async_add_executor_job(self._build_owner_client)
+        wanted = {vin} if vin else {v.vin for v in self.vehicles}
+
+        def _pull() -> dict:
+            client.login()
+            results: dict[str, dict] = {}
+            for vehicle in client.get_vehicle_list():
+                if not wanted or vehicle.vin in wanted:
+                    results[vehicle.vin] = (
+                        vehicle.get_journey_log(page_size=50) or {}
+                    )
+            return results
+
+        try:
+            await self.request_stats.async_inc_request()
+            results = await self.hass.async_add_executor_job(_pull)
+        except HomeAssistantError:
+            raise
+        except Exception as err:  # noqa: BLE001 - surfaced to the user as HA error
+            raise HomeAssistantError(
+                f"Owner journey pull failed: {err}"
+            ) from err
+
+        if not results:
+            raise HomeAssistantError(
+                "Owner account returned no matching vehicle for the journey pull."
+            )
+
+        pulled_at = datetime.now(timezone.utc).isoformat()
+        summary: dict[str, int] = {}
+        for pulled_vin, journey in results.items():
+            self._owner_journey[pulled_vin] = journey
+            self._owner_journey_pulled_at[pulled_vin] = pulled_at
+            if self.data and pulled_vin in self.data:
+                self.data[pulled_vin]["journeyLog"] = journey
+                self.data[pulled_vin]["journeyLogOwnerPulledAt"] = pulled_at
+            summary[pulled_vin] = len(journey_trips(journey))
+
+        self.async_update_listeners()
+        self._notify_owner_pull(summary)
+        return summary
+
+    def _notify_owner_pull(self, summary: dict[str, int]) -> None:
+        """Best-effort notification reminding the user to re-login their phone."""
+        total = sum(summary.values())
+        message = (
+            f"Pulled {total} trip(s) from the owner account. Your phone has "
+            "been signed out of the Zeekr app — sign back in when you need it. "
+            "Home Assistant keeps using the shared account as usual."
+        )
+        try:
+            persistent_notification.async_create(
+                self.hass,
+                message,
+                title="Zeekr journey log pulled",
+                notification_id=f"{DOMAIN}_owner_journey_pull",
+            )
+        except Exception as err:  # noqa: BLE001 - notification is best-effort
+            _LOGGER.debug("Could not create owner-pull notification: %s", err)
 
     def _cache_vtm_status(self, vin: str, status: object) -> None:
         """Remember controls across partial off responses and HA restarts."""
@@ -577,6 +732,17 @@ class ZeekrCoordinator(DataUpdateCoordinator):
 
         if journey_log:
             vehicle_data["journeyLog"] = journey_log
+
+        # A manual owner-account pull overrides the shared account's journey
+        # log, which is auth-refused (079001) for non-owner accounts. It
+        # persists until the next pull rather than expiring with the
+        # MAX_STALE_UPDATES budget above.
+        owner_journey = self._owner_journey.get(vehicle.vin)
+        if owner_journey:
+            vehicle_data["journeyLog"] = owner_journey
+            vehicle_data["journeyLogOwnerPulledAt"] = (
+                self._owner_journey_pulled_at.get(vehicle.vin)
+            )
 
         if vtm_status:
             vehicle_data["vtmStatus"] = vtm_status
