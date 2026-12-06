@@ -1,0 +1,61 @@
+"""Send a navigation destination to the car ("send to car").
+
+Reverse-engineered from the 1.5.5 app: ``CarMapSncViewModel.sendToCar`` ->
+``POST ms-lbs-service/api/v2.0/sendToCar`` with an ``LBSFriendSendToCarRequestBean``
+body. The app hardcodes ``csys`` = ``WGS-84`` (plain GPS lat/lon) and leaves
+``city``/``content`` empty; ``source`` = "1" (the phone app). The VIN rides in
+the ``X-VIN`` header, like the other remote-control calls. Signed with the
+client's normal keys/session -- no extra credentials.
+
+This actuates the car (it pushes a destination the driver then confirms on the
+head unit), so it is exposed as an explicit service, never polled.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+SEND_TO_CAR_PATH = "ms-lbs-service/api/v2.0/sendToCar"
+
+# "1" = the phone app, confirmed accepted by the gateway.
+SOURCE_APP = "1"
+COORD_SYSTEM = "WGS-84"
+
+
+def send_to_car(
+    client: Any,
+    vin: str,
+    latitude: float,
+    longitude: float,
+    name: str = "Destination",
+    address: str = "",
+) -> Any:
+    """Blocking: push a destination to the car. Run in the executor.
+
+    Returns the raw gateway response (``code`` "000000" on success).
+    """
+    from zeekr_ev_api import network
+
+    body = {
+        "address": address or "",
+        "city": "",
+        "content": "",
+        "csys": COORD_SYSTEM,
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "name": name or "Destination",
+        "source": SOURCE_APP,
+    }
+    url = client.region_login_server.rstrip("/") + "/" + SEND_TO_CAR_PATH
+    headers = {"X-VIN": client._get_encrypted_vin(vin)}
+    return network.appSignedPost(
+        client, url, json.dumps(body, separators=(",", ":")), extra_headers=headers
+    )
+
+
+def is_ok(resp: Any) -> bool:
+    """Whether the gateway accepted the destination."""
+    return isinstance(resp, dict) and (
+        resp.get("success") is True or str(resp.get("code")) == "000000"
+    )

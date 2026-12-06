@@ -156,3 +156,52 @@ get_routes:
         number:
           mode: box
           min: 0
+send_to_car:
+  name: Send destination to car
+  description: >-
+    Push a navigation destination (latitude/longitude) to the car. The head unit
+    shows it for the driver to start. Coordinates are plain GPS (WGS-84).
+  fields:
+    latitude:
+      name: Latitude
+      description: Destination latitude (WGS-84).
+      required: true
+      example: -37.8136
+      selector:
+        number:
+          min: -90
+          max: 90
+          step: 0.000001
+          mode: box
+    longitude:
+      name: Longitude
+      description: Destination longitude (WGS-84).
+      required: true
+      example: 144.9631
+      selector:
+        number:
+          min: -180
+          max: 180
+          step: 0.000001
+          mode: box
+    name:
+      name: Name
+      description: Label shown in the car for the destination.
+      required: false
+      example: Office
+      selector:
+        text:
+    address:
+      name: Address
+      description: Optional address label shown with the destination.
+      required: false
+      example: 123 Example St, Melbourne VIC
+      selector:
+        text:
+    vin:
+      name: VIN
+      description: Target vehicle (optional; defaults to your only car).
+      required: false
+      example: "LXXXA1SXXXN022XXX"
+      selector:
+        text:

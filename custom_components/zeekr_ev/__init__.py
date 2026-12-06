@@ -43,11 +43,16 @@ SERVICE_PULL_OWNER_TRACKPOINTS = "pull_owner_trackpoints"
 SERVICE_PULL_OWNER_ROUTES = "pull_owner_routes"
 SERVICE_GET_JOURNEY_TRIPS = "get_journey_trips"
 SERVICE_GET_ROUTES = "get_routes"
+SERVICE_SEND_TO_CAR = "send_to_car"
 ATTR_VIN = "vin"
 ATTR_TRIP_ID = "trip_id"
 ATTR_TRIP_REPORT_TIME = "trip_report_time"
 ATTR_LIMIT = "limit"
 ATTR_REFETCH = "refetch"
+ATTR_LATITUDE = "latitude"
+ATTR_LONGITUDE = "longitude"
+ATTR_NAME = "name"
+ATTR_ADDRESS = "address"
 
 # Service schema
 SERVICE_GET_TRIP_TRACKPOINTS_SCHEMA = vol.Schema(
@@ -92,6 +97,18 @@ SERVICE_GET_ROUTES_SCHEMA = vol.Schema(
         vol.Optional(ATTR_TRIP_ID): cv.positive_int,
         # Trip ids repeat across days; the report time pins the exact trip.
         vol.Optional(ATTR_TRIP_REPORT_TIME): cv.positive_int,
+    }
+)
+
+SERVICE_SEND_TO_CAR_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_VIN): cv.string,
+        vol.Required(ATTR_LATITUDE): vol.All(vol.Coerce(float), vol.Range(min=-90, max=90)),
+        vol.Required(ATTR_LONGITUDE): vol.All(
+            vol.Coerce(float), vol.Range(min=-180, max=180)
+        ),
+        vol.Optional(ATTR_NAME, default="Destination"): cv.string,
+        vol.Optional(ATTR_ADDRESS, default=""): cv.string,
     }
 )
 
@@ -460,6 +477,30 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             return {"vin": vin, "routes": list(coord.cached_routes(vin).values())}
 
         raise HomeAssistantError(f"Vehicle with VIN {vin} not found")
+    async def async_send_to_car(call: ServiceCall) -> ServiceResponse:
+        """Push a navigation destination to the car (actuates it)."""
+        vin = call.data.get(ATTR_VIN)
+        for entry_id, coord in hass.data[DOMAIN].items():
+            if entry_id.startswith("_") or not isinstance(coord, ZeekrCoordinator):
+                continue
+            # No VIN given: use this coordinator's only/first vehicle.
+            target = coord.get_vehicle_by_vin(vin) if vin else (
+                coord.vehicles[0] if coord.vehicles else None
+            )
+            if target is None:
+                continue
+            return await coord.async_send_to_car(
+                target.vin,
+                call.data[ATTR_LATITUDE],
+                call.data[ATTR_LONGITUDE],
+                call.data.get(ATTR_NAME, "Destination"),
+                call.data.get(ATTR_ADDRESS, ""),
+            )
+
+        raise HomeAssistantError(
+            f"No Zeekr vehicle configured"
+            + (f" for VIN {vin}" if vin else "")
+        )
 
     # Only register if not already registered
     if not hass.services.has_service(DOMAIN, SERVICE_GET_TRIP_TRACKPOINTS):
@@ -529,6 +570,15 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             supports_response=SupportsResponse.ONLY,
         )
         _LOGGER.debug("Registered service: %s.%s", DOMAIN, SERVICE_GET_ROUTES)
+    if not hass.services.has_service(DOMAIN, SERVICE_SEND_TO_CAR):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SEND_TO_CAR,
+            async_send_to_car,
+            schema=SERVICE_SEND_TO_CAR_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+        _LOGGER.debug("Registered service: %s.%s", DOMAIN, SERVICE_SEND_TO_CAR)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

@@ -1,0 +1,83 @@
+"""Tests for send-to-car: payload shape, success check, coordinator method."""
+
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.zeekr_ev import navigation
+
+from .test_coordinator import _coordinator_with_vehicle, _vehicle_with_journey_log
+
+VIN = "TESTVIN0000001234"
+
+
+def _client():
+    c = MagicMock()
+    c.region_login_server = "https://gw.example.com/"
+    c._get_encrypted_vin.return_value = "ENC-VIN"
+    return c
+
+
+def test_send_to_car_builds_payload_and_header():
+    captured = {}
+
+    def fake_post(client, url, body, extra_headers=None):
+        captured["url"] = url
+        captured["body"] = json.loads(body)
+        captured["headers"] = extra_headers
+        return {"code": "000000", "msg": "ok", "data": {"msgId": "abc"}}
+
+    with patch("zeekr_ev_api.network.appSignedPost", fake_post):
+        resp = navigation.send_to_car(
+            _client(), VIN, -37.8236, 147.6281, "Office", "1 Main St"
+        )
+
+    assert resp["code"] == "000000"
+    assert captured["url"] == "https://gw.example.com/ms-lbs-service/api/v2.0/sendToCar"
+    assert captured["headers"] == {"X-VIN": "ENC-VIN"}
+    body = captured["body"]
+    assert body == {
+        "address": "1 Main St", "city": "", "content": "", "csys": "WGS-84",
+        "latitude": -37.8236, "longitude": 147.6281, "name": "Office", "source": "1",
+    }
+
+
+def test_send_to_car_defaults():
+    with patch("zeekr_ev_api.network.appSignedPost") as post:
+        post.return_value = {"code": "000000"}
+        navigation.send_to_car(_client(), VIN, 1.0, 2.0)
+    body = json.loads(post.call_args.args[2])
+    assert body["name"] == "Destination" and body["address"] == ""
+    assert body["csys"] == "WGS-84" and body["source"] == "1"
+
+
+def test_is_ok():
+    assert navigation.is_ok({"code": "000000"}) is True
+    assert navigation.is_ok({"success": True}) is True
+    assert navigation.is_ok({"code": "079001", "msg": "nope"}) is False
+    assert navigation.is_ok(None) is False
+
+
+@pytest.mark.asyncio
+async def test_async_send_to_car_success():
+    vehicle = _vehicle_with_journey_log(VIN)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    resp = {"code": "000000", "data": {"poiName": "Office", "lat": -37.82,
+                                       "lon": 147.63, "msgId": "mid-1"}}
+    with patch.object(navigation, "send_to_car", MagicMock(return_value=resp)):
+        out = await coordinator.async_send_to_car(VIN, -37.82, 147.63, "Office")
+    assert out["message_id"] == "mid-1"
+    assert out["name"] == "Office" and out["vin"] == VIN
+    coordinator.request_stats.async_inc_request.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_async_send_to_car_failure_raises():
+    vehicle = _vehicle_with_journey_log(VIN)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    with patch.object(navigation, "send_to_car",
+                      MagicMock(return_value={"code": "079001", "msg": "denied"})):
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_send_to_car(VIN, 1.0, 2.0)

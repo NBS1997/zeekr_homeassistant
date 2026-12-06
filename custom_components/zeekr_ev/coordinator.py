@@ -448,6 +448,38 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return vehicle
         return None
 
+    async def async_send_to_car(
+        self,
+        vin: str,
+        latitude: float,
+        longitude: float,
+        name: str = "Destination",
+        address: str = "",
+    ) -> dict:
+        """Push a navigation destination to the car (actuates it)."""
+        from . import navigation
+
+        await self.request_stats.async_inc_request()
+        resp = await self.hass.async_add_executor_job(
+            navigation.send_to_car,
+            self.client,
+            vin,
+            latitude,
+            longitude,
+            name,
+            address,
+        )
+        if not navigation.is_ok(resp):
+            raise HomeAssistantError(f"Send to car failed: {resp}")
+        data = (resp.get("data") if isinstance(resp, dict) else None) or {}
+        return {
+            "vin": vin,
+            "name": data.get("poiName") or name,
+            "latitude": data.get("lat", latitude),
+            "longitude": data.get("lon", longitude),
+            "message_id": data.get("msgId"),
+        }
+
     def _owner_credentials(self) -> tuple[str, str] | None:
         """Return (username, password) for the owner account, if configured."""
         data = self.entry.data
