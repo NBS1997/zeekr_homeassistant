@@ -373,7 +373,10 @@ def _build_diagnostics(
         },
         "vehicles": vehicles,
         "entities": _describe_entities(
-            hass, entry, vin_labels, device.id if only_vin is not None else None
+            hass,
+            entry,
+            vin_labels,
+            device.id if only_vin is not None and device is not None else None,
         ),
     }
 
