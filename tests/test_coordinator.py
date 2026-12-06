@@ -386,6 +386,8 @@ def _coordinator_with_vehicle(vehicle):
     coordinator.request_stats.async_inc_request = AsyncMock()
     coordinator._vtm_store = MagicMock()
     coordinator._vtm_store.async_load = AsyncMock(return_value=None)
+    coordinator._owner_journey_store = MagicMock()
+    coordinator._owner_journey_store.async_load = AsyncMock(return_value=None)
     return coordinator
 
 
@@ -984,10 +986,14 @@ async def test_pull_owner_journey_success():
 
         assert summary == {vin: 2}
         owner_client.login.assert_called_once()
-        owner_vehicle.get_journey_log.assert_called_once_with(page_size=50)
+        owner_vehicle.get_journey_log.assert_called_once_with(
+            page_size=50, current_page=1, days_back=365
+        )
         assert coordinator._owner_journey[vin]["total"] == 2
         assert coordinator.data[vin]["journeyLog"]["total"] == 2
         assert coordinator.data[vin]["journeyLogOwnerPulledAt"]
+        # A successful pull persists the slots.
+        coordinator._owner_journey_store.async_delay_save.assert_called_once()
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
@@ -1098,6 +1104,117 @@ def test_coordinator_passes_config_entry_to_base():
     try:
         assert coordinator.config_entry is coordinator.entry
         assert coordinator.config_entry is not None
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_paginates_full_history():
+    """The pull walks pages and merges all trips, de-duplicating by id."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    page1 = {"total": 120, "data": [{"tripId": i} for i in range(50)]}
+    page2 = {"total": 120, "data": [{"tripId": i} for i in range(50, 100)]}
+    page3 = {"total": 120, "data": [{"tripId": i} for i in range(100, 120)]}
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(side_effect=[page1, page2, page3]),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        # All 120 trips collected across three pages (50 + 50 + 20).
+        assert summary == {vin: 120}
+        assert len(coordinator._owner_journey[vin]["data"]) == 120
+        assert owner_vehicle.get_journey_log.call_count == 3
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_stops_when_paging_ignored():
+    """A server that returns the same page every time still terminates."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    same = {"total": 999, "data": [{"tripId": i} for i in range(50)]}
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(return_value=same),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        # Second page adds nothing new -> stop; only the first 50 kept.
+        assert summary == {vin: 50}
+        assert owner_vehicle.get_journey_log.call_count == 2
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_empty_keeps_stored_log():
+    """An empty/refused pull does not wipe a previously stored owner log."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+    coordinator._owner_journey = {vin: {"total": 2, "data": [{"tripId": 1}]}}
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(return_value={}),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        # Stored log preserved, summary reports the stored count, no save.
+        assert coordinator._owner_journey[vin]["data"] == [{"tripId": 1}]
+        assert summary == {vin: 1}
+        coordinator._owner_journey_store.async_delay_save.assert_not_called()
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_async_init_stats_restores_owner_journey():
+    """Persisted owner trips are reloaded on init so a restart keeps them."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator._owner_journey_store.async_load = AsyncMock(
+        return_value={
+            "journey": {vin: {"total": 2, "data": [{"tripId": 7}]}},
+            "pulled_at": {vin: "2026-12-06T00:00:00+00:00"},
+        }
+    )
+    coordinator.api_version = None
+    coordinator.hass.async_add_executor_job = AsyncMock(return_value="x")
+
+    try:
+        await coordinator.async_init_stats()
+        assert coordinator._owner_journey[vin]["data"] == [{"tripId": 7}]
+        assert coordinator._owner_journey_pulled_at[vin] == (
+            "2026-12-06T00:00:00+00:00"
+        )
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()

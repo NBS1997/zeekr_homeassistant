@@ -60,6 +60,14 @@ _LOGGER = logging.getLogger(__name__)
 MAX_STALE_UPDATES = 3
 VTM_SETTLE_SECONDS = 30
 VTM_STORAGE_VERSION = 1
+OWNER_JOURNEY_STORAGE_VERSION = 1
+# Owner journey pull: trips per request, how far back a request spans, and a
+# hard cap on pages so a large history — or a server that ignores page numbers
+# — always terminates. 365 days spans the full retained history (~313 trips),
+# and 20 pages of 50 is a generous ceiling.
+JOURNEY_PAGE_SIZE = 50
+JOURNEY_HISTORY_DAYS = 365
+MAX_JOURNEY_PAGES = 20
 
 # A vehicle-status response carries a Zeekr business code; this one means the
 # account's session was taken over by a login elsewhere (the cloud allows one
@@ -295,6 +303,13 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # expire between pulls.
         self._owner_journey: dict[str, dict] = {}
         self._owner_journey_pulled_at: dict[str, str] = {}
+        # Persist the owner journey slots so a HA restart / options save does
+        # not lose pulled trips (and force a phone-bumping re-pull).
+        self._owner_journey_store: Store[dict] = Store(
+            hass,
+            OWNER_JOURNEY_STORAGE_VERSION,
+            f"{DOMAIN}.{entry.entry_id}.owner_journey",
+        )
         polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
         super().__init__(
             hass,
@@ -333,6 +348,22 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 and (cached := _cacheable_vtm_status(value)) is not None
             }
             self._vtm_support.update(dict.fromkeys(self._vtm_cache, True))
+        owner_stored = await self._owner_journey_store.async_load()
+        if isinstance(owner_stored, dict):
+            journey = owner_stored.get("journey")
+            pulled = owner_stored.get("pulled_at")
+            if isinstance(journey, dict):
+                self._owner_journey = {
+                    vin: value
+                    for vin, value in journey.items()
+                    if isinstance(vin, str) and isinstance(value, dict)
+                }
+            if isinstance(pulled, dict):
+                self._owner_journey_pulled_at = {
+                    vin: ts
+                    for vin, ts in pulled.items()
+                    if isinstance(vin, str) and isinstance(ts, str)
+                }
         # get_api_version() inspects installed package metadata on disk
         # (importlib.metadata), which performs blocking I/O. Resolve it once
         # here, off the event loop, and cache the result so entities can read
@@ -412,14 +443,53 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         client = await self.hass.async_add_executor_job(self._build_owner_client)
         wanted = {vin} if vin else {v.vin for v in self.vehicles}
 
+        def _pull_pages(vehicle) -> dict:
+            """Fetch one vehicle's journey log, walking pages for full history.
+
+            Pages by current_page over a wide window and merges the rows,
+            de-duplicating by (tripId, startTime). Stops at the first page that
+            adds no new rows (so a server that ignores paging degrades to one
+            page), a short/last page, the reported total, or MAX_JOURNEY_PAGES.
+            """
+            merged: dict = {}
+            trips: list = []
+            seen: set = set()
+            total = 0
+            for page in range(1, MAX_JOURNEY_PAGES + 1):
+                resp = vehicle.get_journey_log(
+                    page_size=JOURNEY_PAGE_SIZE,
+                    current_page=page,
+                    days_back=JOURNEY_HISTORY_DAYS,
+                ) or {}
+                if not merged:
+                    merged = dict(resp)
+                total = resp.get("total") or total
+                rows = journey_trips(resp)
+                new = [
+                    t
+                    for t in rows
+                    if (t.get("tripId"), t.get("startTime")) not in seen
+                ]
+                for t in new:
+                    seen.add((t.get("tripId"), t.get("startTime")))
+                trips.extend(new)
+                if not new or len(rows) < JOURNEY_PAGE_SIZE:
+                    break
+                if total and len(trips) >= total:
+                    break
+            if trips:
+                # Expose rows under both keys the sensors read, with the count.
+                merged["data"] = trips
+                merged["list"] = trips
+                merged["total"] = total or len(trips)
+            return merged
+
         def _pull() -> dict:
             client.login()
             results: dict[str, dict] = {}
             for vehicle in client.get_vehicle_list():
                 if not wanted or vehicle.vin in wanted:
-                    results[vehicle.vin] = (
-                        vehicle.get_journey_log(page_size=50) or {}
-                    )
+                    results[vehicle.vin] = _pull_pages(vehicle)
             return results
 
         try:
@@ -439,17 +509,38 @@ class ZeekrCoordinator(DataUpdateCoordinator):
 
         pulled_at = datetime.now(timezone.utc).isoformat()
         summary: dict[str, int] = {}
+        changed = False
         for pulled_vin, journey in results.items():
+            rows = journey_trips(journey)
+            if not rows and not journey.get("total"):
+                # Empty / refused pull: keep any previously stored log rather
+                # than wiping it, and report the stored count.
+                summary[pulled_vin] = len(
+                    journey_trips(self._owner_journey.get(pulled_vin))
+                )
+                continue
             self._owner_journey[pulled_vin] = journey
             self._owner_journey_pulled_at[pulled_vin] = pulled_at
             if self.data and pulled_vin in self.data:
                 self.data[pulled_vin]["journeyLog"] = journey
                 self.data[pulled_vin]["journeyLogOwnerPulledAt"] = pulled_at
-            summary[pulled_vin] = len(journey_trips(journey))
+            summary[pulled_vin] = len(rows)
+            changed = True
 
+        if changed:
+            self._owner_journey_store.async_delay_save(
+                self._owner_journey_snapshot, 1
+            )
         self.async_update_listeners()
         self._notify_owner_pull(summary)
         return summary
+
+    def _owner_journey_snapshot(self) -> dict:
+        """Serializable snapshot of the owner journey slots for persistence."""
+        return {
+            "journey": self._owner_journey,
+            "pulled_at": self._owner_journey_pulled_at,
+        }
 
     def _notify_owner_pull(self, summary: dict[str, int]) -> None:
         """Best-effort notification reminding the user to re-login their phone."""
