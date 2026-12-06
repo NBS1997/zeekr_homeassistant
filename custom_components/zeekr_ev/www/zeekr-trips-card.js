@@ -57,7 +57,48 @@ const tDur = (t) => {
   const e = tEnd(t);
   return s && e && e > s ? Math.round((e - s) / 60000) : null;
 };
-const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString() : "");
+// Date/time display follows the user's Home Assistant profile settings
+// (Profile → Language / Date format / Time format / Time zone), like HA's own
+// pages: hass.locale is copied here by the card whenever hass updates.
+let ZTC_LOCALE = {};
+let ZTC_SERVER_TZ;
+
+const fmtDate = (ms) => {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const loc = ZTC_LOCALE || {};
+  const tz = loc.time_zone === "server" ? ZTC_SERVER_TZ : undefined;
+  const lang = (setting) =>
+    setting === "system" ? undefined : loc.language || undefined;
+  const hour12 =
+    loc.time_format === "12" ? true : loc.time_format === "24" ? false : undefined;
+  const time = d.toLocaleTimeString(lang(loc.time_format), {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12,
+    timeZone: tz,
+  });
+  let date;
+  if (["DMY", "MDY", "YMD"].includes(loc.date_format)) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      timeZone: tz,
+    }).formatToParts(d);
+    const get = (type) => parts.find((p) => p.type === type).value;
+    const [dd, mm, yyyy] = [get("day"), get("month"), get("year")];
+    date =
+      loc.date_format === "DMY"
+        ? `${dd}/${mm}/${yyyy}`
+        : loc.date_format === "MDY"
+          ? `${mm}/${dd}/${yyyy}`
+          : `${yyyy}-${mm}-${dd}`;
+  } else {
+    date = d.toLocaleDateString(lang(loc.date_format), { timeZone: tz });
+  }
+  return `${date}, ${time}`;
+};
 const fmtDur = (min) => {
   if (min == null) return "";
   const h = Math.floor(min / 60);
@@ -90,6 +131,15 @@ class ZeekrTripsCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    const locale = hass.locale || {};
+    const localeKey = JSON.stringify(locale) + (hass.config && hass.config.time_zone);
+    if (localeKey !== this._localeKey) {
+      this._localeKey = localeKey;
+      ZTC_LOCALE = locale;
+      ZTC_SERVER_TZ = hass.config && hass.config.time_zone;
+      // Re-render if the user changes their profile date/time settings.
+      if (this._els && this._trips.length) this._renderTable();
+    }
     if (!this._built) {
       this._built = true;
       this._build();
@@ -205,7 +255,11 @@ class ZeekrTripsCard extends HTMLElement {
     this._renderHead();
 
     try {
-      await loadLeaflet();
+      // Leaflet's stylesheet has to live next to the map: Home Assistant
+      // renders cards and panels inside shadow roots, which a stylesheet in
+      // <head> can't reach (tiles then scatter across the map). Load it here
+      // and only build the map once it has applied.
+      await Promise.all([loadLeaflet(), this._loadScopedLeafletCss(card)]);
       this._initMap();
     } catch (err) {
       this._els.status.textContent = "Map failed to load: " + err.message;
@@ -213,10 +267,42 @@ class ZeekrTripsCard extends HTMLElement {
     await this._loadData();
   }
 
+  _loadScopedLeafletCss(container) {
+    return new Promise((resolve) => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = LEAFLET_CSS;
+      link.onload = () => resolve();
+      link.onerror = () => resolve(); // map still works, just unstyled
+      container.prepend(link);
+      setTimeout(resolve, 5000); // never hang the card on a slow CDN
+    });
+  }
+
+  _homeView() {
+    // Start on the car's last known position; fall back to Melbourne.
+    const vin = (this._vin || "").toLowerCase();
+    const states = (this._hass && this._hass.states) || {};
+    for (const s of Object.values(states)) {
+      const a = s.attributes || {};
+      if (
+        s.entity_id.startsWith("device_tracker.") &&
+        (!vin || s.entity_id.includes(vin)) &&
+        s.entity_id.includes("zeekr") &&
+        Number.isFinite(a.latitude) &&
+        Number.isFinite(a.longitude)
+      ) {
+        return [[a.latitude, a.longitude], 12];
+      }
+    }
+    return [[-37.8, 144.9], 10];
+  }
+
   _initMap() {
     const L = window.L;
     if (!L || this._map) return;
-    this._map = L.map(this._els.map).setView([-37.8, 144.9], 10);
+    const [center, zoom] = this._homeView();
+    this._map = L.map(this._els.map).setView(center, zoom);
     this._map.attributionControl.setPrefix(false);
     // OpenStreetMap's tile policy requires a Referer and visible attribution.
     // Home Assistant pages use `Referrer-Policy: same-origin`, which strips the
@@ -379,7 +465,10 @@ class ZeekrTripsCard extends HTMLElement {
       fillOpacity: 1,
     });
     this._line = L.featureGroup([line, start, end]).addTo(this._map);
-    this._map.fitBounds(line.getBounds(), { padding: [20, 20] });
+    // The layout may have changed since the map was built (panel resize,
+    // sidebar toggle); re-measure so the route and both markers fit.
+    this._map.invalidateSize();
+    this._map.fitBounds(this._line.getBounds(), { padding: [30, 30] });
   }
 
   async _pullAll() {

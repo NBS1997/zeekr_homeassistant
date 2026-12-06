@@ -71,7 +71,7 @@ The **Places** sensor groups where trips end (within ~150 m) and adds up the tim
 
 Trip routes (GPS trackpoints) are owner-only too. **Pull All Routes** fetches the route of every stored trip in **one** owner login (one phone sign-out) and stores them, so you can browse them later with no further pulls. Call `zeekr_ev.pull_owner_routes`, or use the button on the Trips card.
 
-A **Zeekr Trips** page appears in the sidebar automatically — nothing to install or configure. It shows a map and a table of every stored trip that you can search, filter (minimum distance, date range) and sort. Click a trip to draw its route on the map (green dot = start, red = end); trips with a stored route have a green dot in the table. The map tiles (OpenStreetMap) and the Leaflet map library (unpkg) are loaded from the internet.
+A **Zeekr Trips** page appears in the sidebar automatically — nothing to install or configure. It shows a map and a table of every stored trip that you can search, filter (minimum distance, date range) and sort. Click a trip to draw its route on the map (green dot = start, red = end); trips with a stored route have a green dot in the table. The map tiles (OpenStreetMap) and the Leaflet map library (unpkg) are loaded from the internet. Dates and times follow your Home Assistant profile (**Profile → Date format / Time format / Time zone**); pick **Day-Month-Year** for `dd/mm/yyyy`.
 
 The same view is also available as a dashboard card if you'd rather put it on a dashboard: **Add card → search "Zeekr Trips"**, or in YAML:
 
