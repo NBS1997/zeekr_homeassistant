@@ -37,10 +37,11 @@
 
 [CmdletBinding()]
 param(
-    [string]$HaHost = "homeassistant",
-    [string]$Share  = "config",
+    [string]$HaHost    = "homeassistant",
+    [string]$Share     = "config",
     [Parameter(Mandatory = $true)][string]$User,
-    [string]$Drive  = "Z"
+    [string]$Workgroup = "WORKGROUP",
+    [string]$Drive     = "Z"
 )
 
 # Native commands (net use, robocopy) write to stderr even on success; under
@@ -69,16 +70,19 @@ Write-Host ""
 # Clear any stale mapping on that drive letter, then map with the user's creds.
 # `*` makes net use PROMPT for the password interactively (never on the command
 # line, never stored by this script).
-# Redirect inside cmd (>nul 2>nul) so a "nothing mapped" message never comes
-# back to PowerShell as an error.
+# Clear any stale mapping on the drive letter AND any existing session to this
+# share (an Explorer/discovery connection can pin a bad cached credential and
+# cause "password not correct"). Redirect inside cmd so "nothing mapped"
+# messages never come back to PowerShell as errors.
 cmd /c "net use ${driveRoot} /delete /y >nul 2>nul"
+cmd /c "net use `"$unc`" /delete /y >nul 2>nul"
 
 # A Samba username containing '@' (e.g. an email) would be parsed by Windows as
 # user@domain (UPN) and the wrong name sent to the server. Prefixing it with a
-# backslash-separated "domain" disables that split; a standalone Samba server
-# ignores the domain part, so the host name is a harmless placeholder. Skip the
-# prefix if the caller already passed DOMAIN\user.
-if ($User -match '\\') { $authUser = $User } else { $authUser = "$HaHost\$User" }
+# backslash-separated workgroup disables that split; a standalone Samba server
+# matches the local user and ignores/validates the workgroup. Skip the prefix if
+# the caller already passed DOMAIN\user.
+if ($User -match '\\') { $authUser = $User } else { $authUser = "$Workgroup\$User" }
 
 Write-Host "Connecting to $unc as '$User' (you'll be prompted for the password)..."
 cmd /c "net use ${driveRoot} `"$unc`" /user:`"$authUser`" *"
