@@ -114,10 +114,11 @@ class ZeekrTripsCard extends HTMLElement {
 
   async _build() {
     const card = document.createElement("ha-card");
-    card.header = this._config.title || "Zeekr Trips";
+    const headed = this._config.title !== false;
+    if (headed) card.header = this._config.title || "Zeekr Trips";
     const style = document.createElement("style");
     style.textContent = `
-      .ztc { padding: 0 16px 16px; }
+      .ztc { padding: ${headed ? "0 16px 16px" : "16px"}; }
       .ztc-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center;
         margin-bottom:12px; }
       .ztc-bar input { padding:6px 8px; border-radius:6px;
@@ -128,10 +129,11 @@ class ZeekrTripsCard extends HTMLElement {
         background:var(--primary-color); color:var(--text-primary-color,#fff);
         font-size:13px; font-weight:500; }
       .ztc-btn[disabled]{ opacity:.6; cursor:default; }
-      .ztc-map { width:100%; height:340px; border-radius:10px; overflow:hidden;
-        margin-bottom:12px; background:var(--secondary-background-color); z-index:0; }
-      .ztc-tablewrap { max-height:420px; overflow:auto; border-radius:10px;
-        border:1px solid var(--divider-color); }
+      .ztc-map { width:100%; height:${this._config.map_height || "340px"};
+        border-radius:10px; overflow:hidden; margin-bottom:12px;
+        background:var(--secondary-background-color); z-index:0; }
+      .ztc-tablewrap { max-height:${this._config.table_height || "420px"};
+        overflow:auto; border-radius:10px; border:1px solid var(--divider-color); }
       table.ztc-table { width:100%; border-collapse:collapse; font-size:13px; }
       .ztc-table th { position:sticky; top:0; background:var(--card-background-color);
         text-align:right; padding:8px 10px; cursor:pointer; user-select:none;
@@ -214,12 +216,18 @@ class ZeekrTripsCard extends HTMLElement {
   _initMap() {
     const L = window.L;
     if (!L || this._map) return;
-    this._map = L.map(this._els.map, { attributionControl: false }).setView(
-      [-37.8, 144.9],
-      10
-    );
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    this._map = L.map(this._els.map).setView([-37.8, 144.9], 10);
+    this._map.attributionControl.setPrefix(false);
+    // OpenStreetMap's tile policy requires a Referer and visible attribution.
+    // Home Assistant pages use `Referrer-Policy: same-origin`, which strips the
+    // Referer from cross-origin tile requests (OSM then answers 403 "Access
+    // blocked"), so set an explicit per-layer referrer policy.
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
+      referrerPolicy: "strict-origin-when-cross-origin",
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">' +
+        "OpenStreetMap</a> contributors",
     }).addTo(this._map);
     // Leaflet needs a size recalc once the card is laid out.
     setTimeout(() => this._map && this._map.invalidateSize(), 200);
@@ -349,19 +357,29 @@ class ZeekrTripsCard extends HTMLElement {
     }
     if (!latlngs.length) return;
     const L = window.L;
-    this._line = L.polyline(latlngs, {
+    // A feature group holds the route plus its start (green) and end (red)
+    // markers, so one removeLayer() clears all three.
+    const line = L.polyline(latlngs, {
       color: "#03a9f4",
       weight: 4,
       opacity: 0.85,
-    }).addTo(this._map);
-    L.circleMarker(latlngs[0], { radius: 5, color: "#43a047" }).addTo(
-      this._line
-    );
-    L.circleMarker(latlngs[latlngs.length - 1], {
-      radius: 5,
-      color: "#e53935",
-    }).addTo(this._line);
-    this._map.fitBounds(this._line.getBounds(), { padding: [20, 20] });
+    });
+    const start = L.circleMarker(latlngs[0], {
+      radius: 6,
+      color: "#fff",
+      weight: 2,
+      fillColor: "#43a047",
+      fillOpacity: 1,
+    });
+    const end = L.circleMarker(latlngs[latlngs.length - 1], {
+      radius: 6,
+      color: "#fff",
+      weight: 2,
+      fillColor: "#e53935",
+      fillOpacity: 1,
+    });
+    this._line = L.featureGroup([line, start, end]).addTo(this._map);
+    this._map.fitBounds(line.getBounds(), { padding: [20, 20] });
   }
 
   async _pullAll() {
@@ -391,10 +409,69 @@ class ZeekrTripsCard extends HTMLElement {
   }
 }
 
+/*
+ * Sidebar page ("Zeekr Trips"), registered by the integration as a custom
+ * panel. Home Assistant sets `hass`, `narrow` and `panel` on it; it wraps the
+ * card full-height with the usual header and a sidebar toggle for mobile.
+ */
+class ZeekrTripsPanel extends HTMLElement {
+  set hass(hass) {
+    this._hass = hass;
+    this._ensure();
+    if (this._menu) this._menu.hass = hass;
+    if (this._card) this._card.hass = hass;
+  }
+
+  set narrow(narrow) {
+    this._narrow = narrow;
+    if (this._menu) this._menu.narrow = narrow;
+  }
+
+  set panel(panel) {
+    this._panel = panel;
+  }
+
+  _ensure() {
+    if (this._card) return;
+    const cfg = (this._panel && this._panel.config) || {};
+    this.innerHTML = `
+      <style>
+        :host, zeekr-trips-panel { display:block; height:100%;
+          background:var(--primary-background-color); }
+        .ztp-top { display:flex; align-items:center; gap:4px; height:56px;
+          padding:0 12px; box-sizing:border-box;
+          background:var(--app-header-background-color, var(--primary-color));
+          color:var(--app-header-text-color, var(--text-primary-color, #fff));
+          border-bottom:var(--app-header-border-bottom, none); }
+        .ztp-title { font-size:20px; font-weight:400; margin-left:8px; }
+        .ztp-body { padding:16px; max-width:1400px; margin:0 auto;
+          box-sizing:border-box; }
+      </style>
+      <div class="ztp-top"><ha-menu-button></ha-menu-button>
+        <div class="ztp-title">Zeekr Trips</div></div>
+      <div class="ztp-body"></div>`;
+    this._menu = this.querySelector("ha-menu-button");
+    this._menu.hass = this._hass;
+    this._menu.narrow = this._narrow;
+    const card = document.createElement("zeekr-trips-card");
+    card.setConfig({
+      title: false,
+      vin: cfg.vin,
+      map_height: "45vh",
+      table_height: "calc(100vh - 45vh - 260px)",
+    });
+    this.querySelector(".ztp-body").appendChild(card);
+    this._card = card;
+  }
+}
+
 // Guard against double-loading (e.g. the bundled auto-registered copy plus an
 // older manually-added /local/ resource): define() throws on a duplicate.
 if (!customElements.get("zeekr-trips-card")) {
   customElements.define("zeekr-trips-card", ZeekrTripsCard);
+}
+if (!customElements.get("zeekr-trips-panel")) {
+  customElements.define("zeekr-trips-panel", ZeekrTripsPanel);
 }
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "zeekr-trips-card")) {

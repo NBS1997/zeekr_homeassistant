@@ -91,6 +91,14 @@ def _is_session_bumped(err: BaseException) -> bool:
     return SESSION_BUMPED_CODE in str(err)
 
 
+def _int_or_zero(value: object) -> int:
+    """Coerce an API number (int, float or numeric string) to int, else 0."""
+    try:
+        return int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+
+
 def journey_trips(journey_log: object) -> list:
     """Trip rows from a journey-log block, tolerating both observed shapes.
 
@@ -475,26 +483,32 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         wanted = {vin} if vin else {v.vin for v in self.vehicles}
 
         def _pull_pages(vehicle) -> dict:
-            """Fetch one vehicle's journey log, walking pages for full history.
+            """Fetch one vehicle's journey log, walking back for full history.
 
-            Pages by current_page over a wide window and merges the rows,
-            de-duplicating by (tripId, startTime). Stops at the first page that
-            adds no new rows (so a server that ignores paging degrades to one
-            page), a short/last page, the reported total, or MAX_JOURNEY_PAGES.
+            The server ignores ``current_page`` (it returns the newest page
+            every time — observed live: 50 of 320 trips), so page by time
+            instead, as the library documents: after each page, move the
+            window's ``end_time`` to just before the oldest trip seen and ask
+            again. Rows are merged de-duplicated by (tripId, startTime). Stops
+            on a page that adds nothing new, a short page, a window that does
+            not move back, or MAX_JOURNEY_PAGES.
             """
             merged: dict = {}
             trips: list = []
             seen: set = set()
             total = 0
-            for page in range(1, MAX_JOURNEY_PAGES + 1):
+            end_time = 0  # 0 = now, for the first window
+            for _ in range(MAX_JOURNEY_PAGES):
                 resp = vehicle.get_journey_log(
                     page_size=JOURNEY_PAGE_SIZE,
-                    current_page=page,
                     days_back=JOURNEY_HISTORY_DAYS,
+                    end_time=end_time,
                 ) or {}
                 if not merged:
                     merged = dict(resp)
-                total = resp.get("total") or total
+                # Each window reports its own total; the first (widest) is
+                # the best estimate of the whole history.
+                total = max(total, _int_or_zero(resp.get("total")))
                 rows = journey_trips(resp)
                 new = [
                     t
@@ -506,8 +520,17 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 trips.extend(new)
                 if not new or len(rows) < JOURNEY_PAGE_SIZE:
                     break
-                if total and len(trips) >= total:
+                starts = [
+                    s
+                    for s in (_int_or_zero(t.get("startTime")) for t in rows)
+                    if s > 0
+                ]
+                if not starts:
                     break
+                next_end = min(starts) - 1
+                if end_time and next_end >= end_time:
+                    break  # window did not move back; avoid looping
+                end_time = next_end
             if trips:
                 # Expose rows under both keys the sensors read, with the count.
                 merged["data"] = trips

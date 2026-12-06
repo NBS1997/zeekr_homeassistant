@@ -989,7 +989,7 @@ async def test_pull_owner_journey_success():
         assert summary == {vin: 2}
         owner_client.login.assert_called_once()
         owner_vehicle.get_journey_log.assert_called_once_with(
-            page_size=50, current_page=1, days_back=365
+            page_size=50, days_back=365, end_time=0
         )
         assert coordinator._owner_journey[vin]["total"] == 2
         assert coordinator.data[vin]["journeyLog"]["total"] == 2
@@ -1113,13 +1113,19 @@ def test_coordinator_passes_config_entry_to_base():
 
 @pytest.mark.asyncio
 async def test_pull_owner_journey_paginates_full_history():
-    """The pull walks pages and merges all trips, de-duplicating by id."""
+    """The pull walks back in time window by window and merges all trips."""
     vin = "VIN1"
     coordinator = _owner_coordinator(vin)
 
-    page1 = {"total": 120, "data": [{"tripId": i} for i in range(50)]}
-    page2 = {"total": 120, "data": [{"tripId": i} for i in range(50, 100)]}
-    page3 = {"total": 120, "data": [{"tripId": i} for i in range(100, 120)]}
+    base = 1_700_000_000_000
+
+    def trips(lo, hi):
+        # Newest first, as the API returns them.
+        return [{"tripId": i, "startTime": base - i * 1000} for i in range(lo, hi)]
+
+    page1 = {"total": 120, "data": trips(0, 50)}
+    page2 = {"total": 70, "data": trips(50, 100)}
+    page3 = {"total": 20, "data": trips(100, 120)}
     owner_vehicle = SimpleNamespace(
         vin=vin,
         get_journey_log=MagicMock(side_effect=[page1, page2, page3]),
@@ -1132,10 +1138,16 @@ async def test_pull_owner_journey_paginates_full_history():
 
     try:
         summary = await coordinator.async_pull_owner_journey(vin)
-        # All 120 trips collected across three pages (50 + 50 + 20).
+        # All 120 trips collected across three windows (50 + 50 + 20).
         assert summary == {vin: 120}
         assert len(coordinator._owner_journey[vin]["data"]) == 120
-        assert owner_vehicle.get_journey_log.call_count == 3
+        assert coordinator._owner_journey[vin]["total"] == 120
+        # Each window ends just before the oldest trip of the previous one.
+        ends = [
+            c.kwargs["end_time"]
+            for c in owner_vehicle.get_journey_log.call_args_list
+        ]
+        assert ends == [0, base - 49_000 - 1, base - 99_000 - 1]
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
@@ -1147,7 +1159,10 @@ async def test_pull_owner_journey_stops_when_paging_ignored():
     vin = "VIN1"
     coordinator = _owner_coordinator(vin)
 
-    same = {"total": 999, "data": [{"tripId": i} for i in range(50)]}
+    same = {
+        "total": 999,
+        "data": [{"tripId": i, "startTime": 1_000_000 - i} for i in range(50)],
+    }
     owner_vehicle = SimpleNamespace(
         vin=vin,
         get_journey_log=MagicMock(return_value=same),

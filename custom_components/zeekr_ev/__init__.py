@@ -128,6 +128,7 @@ def get_zeekr_client_class(use_local: bool = False):
 
 
 TRIPS_CARD_FILENAME = "zeekr-trips-card.js"
+TRIPS_PANEL_URL_PATH = "zeekr-trips"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType):
@@ -163,12 +164,32 @@ async def _async_register_trips_card(hass: HomeAssistant) -> None:
         await hass.http.async_register_static_paths(
             [StaticPathConfig(url, str(card_path), False)]
         )
-        add_extra_js_url(hass, f"{url}?v={INTEGRATION_VERSION}")
+        module_url = f"{url}?v={INTEGRATION_VERSION}"
+        add_extra_js_url(hass, module_url)
     except Exception as err:  # noqa: BLE001 - the card is optional
         _LOGGER.warning("Could not register the Zeekr Trips card: %s", err)
         return
     hass.data[f"{DOMAIN}_trips_card"] = True
     _LOGGER.debug("Registered Zeekr Trips card at %s", url)
+
+    # A "Zeekr Trips" sidebar page: the same card full-page, so there is no
+    # dashboard to edit. Same module URL as above, so the browser loads the
+    # file once. Separate try: a panel failure must not undo the card.
+    try:
+        from homeassistant.components.panel_custom import async_register_panel
+
+        await async_register_panel(
+            hass,
+            frontend_url_path=TRIPS_PANEL_URL_PATH,
+            webcomponent_name="zeekr-trips-panel",
+            sidebar_title="Zeekr Trips",
+            sidebar_icon="mdi:map-marker-path",
+            module_url=module_url,
+            require_admin=False,
+            config={},
+        )
+    except Exception as err:  # noqa: BLE001 - the page is optional
+        _LOGGER.warning("Could not register the Zeekr Trips page: %s", err)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
