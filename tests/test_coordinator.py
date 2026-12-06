@@ -388,6 +388,8 @@ def _coordinator_with_vehicle(vehicle):
     coordinator._vtm_store.async_load = AsyncMock(return_value=None)
     coordinator._owner_journey_store = MagicMock()
     coordinator._owner_journey_store.async_load = AsyncMock(return_value=None)
+    coordinator._owner_routes_store = MagicMock()
+    coordinator._owner_routes_store.async_load = AsyncMock(return_value=None)
     return coordinator
 
 
@@ -1215,6 +1217,73 @@ async def test_async_init_stats_restores_owner_journey():
         assert coordinator._owner_journey_pulled_at[vin] == (
             "2026-12-06T00:00:00+00:00"
         )
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_trackpoints_success():
+    """Owner trackpoint pull normalises points, stores the route, persists."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_trip_trackpoints=MagicMock(
+            return_value={
+                "list": [
+                    {"latitude": -37.80, "longitude": 144.90},
+                    {"latitude": -37.81, "longitude": 144.91},
+                ]
+            }
+        ),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        result = await coordinator.async_pull_owner_trackpoints(
+            vin, 7, 1700000000000
+        )
+        assert result["points"] == 2
+        assert result["geojson"]["type"] == "LineString"
+        assert result["geojson"]["coordinates"][0] == [144.9, -37.8]
+        owner_vehicle.get_trip_trackpoints.assert_called_once_with(
+            1700000000000, 7
+        )
+        stored = coordinator.owner_route(vin)
+        assert stored["count"] == 2
+        assert stored["trip_id"] == 7
+        coordinator._owner_routes_store.async_delay_save.assert_called_once()
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_trackpoints_empty_raises():
+    """A trip with no trackpoints raises rather than storing an empty route."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_trip_trackpoints=MagicMock(return_value={}),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_pull_owner_trackpoints(vin, 7, 1)
+        assert coordinator.owner_route(vin) is None
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
