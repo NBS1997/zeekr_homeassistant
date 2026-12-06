@@ -32,6 +32,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
 from .coordinator import ZeekrCoordinator, journey_trips
+from .places import compute_places
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -598,6 +599,7 @@ async def async_setup_entry(
         )
         # Journey Log sensor with trip history as attributes
         entities.append(ZeekrJourneyLogSensor(coordinator, vin))
+        entities.append(ZeekrPlacesSensor(coordinator, vin))
 
         # Car eSIM data plan (fetched every few hours; see extras.py)
         for key, name, field in (
@@ -1167,6 +1169,65 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
         if owner_pulled_at:
             attributes["owner_pulled_at"] = owner_pulled_at
         return attributes
+
+    @property
+    def device_info(self):
+        """Return device info."""
+        return {
+            "identifiers": {(DOMAIN, self.vin)},
+            "name": f"Zeekr {self.vin}",
+            "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrPlacesSensor(CoordinatorEntity, SensorEntity):
+    """Places the car parks and how long it spends at each.
+
+    Derived from the journey log (trip end-points + times) via
+    places.compute_places — no GPS trackpoints needed. State is the number of
+    distinct places; the ``places`` attribute lists them (most dwell first),
+    trimmed to HA's attribute budget with ``shown_places`` vs ``total_places``.
+    Empty until an owner journey pull has populated the trip history.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        super().__init__(coordinator)
+        self.vin = vin
+        self._attr_name = "Places"
+        self._attr_unique_id = f"{vin}_places"
+        self._attr_icon = "mdi:map-marker-radius"
+
+    def _places(self) -> list[dict]:
+        data = self.coordinator.data.get(self.vin, {})
+        return compute_places(journey_trips(data.get("journeyLog")))
+
+    @property
+    def native_value(self):
+        """Number of distinct places found in the journey history."""
+        return len(self._places())
+
+    @property
+    def extra_state_attributes(self):
+        """Per-place dwell stats, biggest first, trimmed to the attr budget."""
+        places = self._places()
+        if not places:
+            return {}
+        shown: list[dict] = []
+        used = 0
+        for place in places:
+            size = len(str(place))
+            if shown and used + size > _JOURNEY_LOG_ATTR_BUDGET:
+                break
+            shown.append(place)
+            used += size
+        return {
+            "vin": self.vin,
+            "places": shown,
+            "shown_places": len(shown),
+            "total_places": len(places),
+        }
 
     @property
     def device_info(self):
