@@ -1285,7 +1285,8 @@ async def test_pull_owner_trackpoints_empty_raises():
     try:
         with pytest.raises(HomeAssistantError):
             await coordinator.async_pull_owner_trackpoints(vin, 7, 1)
-        assert coordinator.owner_route(vin) is None
+        assert coordinator.cached_route(vin, 7) is None
+        assert coordinator.last_route(vin) is None
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
