@@ -35,6 +35,8 @@ class MockVehicle:
         self.vin = vin
         self.do_remote_control = MagicMock()
         self.get_vtm_status = MagicMock()
+        # Default: the car never reports the new limit back.
+        self.get_charging_limit = MagicMock(return_value={})
         self.data = {}
 
 
@@ -88,6 +90,7 @@ class DummyHass:
         self.config = DummyConfig()
         self.data = {}
         self.created_tasks = []
+        self.bus = MagicMock()
 
     async def async_add_executor_job(self, func, *args, **kwargs):
         return func(*args, **kwargs)
@@ -162,6 +165,65 @@ async def test_charging_limit_write_reconciles_after_delay():
     assert number_entity.hass.created_tasks
     await asyncio.gather(*number_entity.hass.created_tasks)
     coordinator.async_request_refresh.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_charging_limit_confirmed_by_car_updates_and_fires_event():
+    """A fresh getLatestSoc matching the command confirms it; no refresh needed."""
+    from datetime import datetime, timedelta, timezone
+
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    soc_time = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+    vehicle.get_charging_limit.return_value = {"soc": "850", "socTime": soc_time}
+    coordinator = MockCoordinator([vehicle])
+    coordinator.data[vin] = {"chargingLimit": {"soc": "800"}}
+
+    number_entity = ZeekrChargingLimitNumber(coordinator, vin)
+    number_entity.hass = DummyHass()
+    number_entity.async_write_ha_state = MagicMock()
+
+    await number_entity.async_set_native_value(85.0)
+    await asyncio.gather(*number_entity.hass.created_tasks)
+
+    attrs = number_entity.extra_state_attributes
+    assert attrs["last_command_confirmed"] is True
+    assert attrs["last_command_reported_value"] == 85.0
+    assert attrs["last_command_checks"] == 1
+    assert coordinator.data[vin]["chargingLimit"]["soc"] == "850"
+    coordinator.async_request_refresh.assert_not_called()
+    event, payload = number_entity.hass.bus.async_fire.call_args.args
+    assert event == "zeekr_ev_command_result"
+    assert payload["command"] == "charging_limit"
+    assert payload["confirmed"] is True
+
+
+@pytest.mark.asyncio
+async def test_charging_limit_stale_match_is_not_confirmed():
+    """An old socTime that happens to match does not count as confirmation."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_charging_limit.return_value = {
+        "soc": "850",
+        "socTime": "2020-01-01 00:00:00",
+    }
+    coordinator = MockCoordinator([vehicle])
+
+    number_entity = ZeekrChargingLimitNumber(coordinator, vin)
+    number_entity.hass = DummyHass()
+    number_entity.async_write_ha_state = MagicMock()
+
+    await number_entity.async_set_native_value(85.0)
+    await asyncio.gather(*number_entity.hass.created_tasks)
+
+    attrs = number_entity.extra_state_attributes
+    assert attrs["last_command_confirmed"] is False
+    assert attrs["last_command_checks"] == 2
+    coordinator.async_request_refresh.assert_awaited_once()
+    payload = number_entity.hass.bus.async_fire.call_args.args[1]
+    assert payload["confirmed"] is False
 
 
 @pytest.mark.asyncio

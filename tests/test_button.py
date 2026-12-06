@@ -25,6 +25,7 @@ class MockCoordinator:
         self.async_inc_invoke = AsyncMock()
         self.async_request_refresh = AsyncMock()
         self.async_pull_owner_journey = AsyncMock(return_value={})
+        self.request_full_poll = MagicMock()
         self._owner_creds = owner_creds
 
     def get_vehicle_by_vin(self, vin):

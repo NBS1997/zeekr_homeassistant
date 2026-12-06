@@ -11,6 +11,10 @@ message when the library exposes the response (as
 ``last_remote_control_response`` on the client). It raises
 HomeAssistantError when the caller passes failure_message, so the UI shows
 the failure instead of a false success.
+
+When the coordinator has ``command_heartbeat`` enabled, each command is
+preceded by an app/hb heartbeat (see heartbeat.py) so this client is the
+account's online device when the car is asked to act.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+
+from .heartbeat import send_heartbeat
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +45,25 @@ def _rejection_reason(vehicle: Any) -> str:
     if code not in (None, ""):
         parts.append(f"code {code}")
     return f" ({', '.join(parts)})" if parts else ""
+
+
+async def _async_heartbeat(hass: HomeAssistant, coordinator: Any, vehicle: Any) -> None:
+    """Send app/hb before a command when enabled. Never raises."""
+    if getattr(coordinator, "command_heartbeat", False) is not True:
+        return
+    client = getattr(vehicle, "_client", None)
+    if client is None:
+        return
+    try:
+        result = await hass.async_add_executor_job(
+            send_heartbeat, client, getattr(vehicle, "vin", None)
+        )
+    except Exception as err:  # noqa: BLE001 - best effort
+        _LOGGER.debug("Zeekr heartbeat before command failed: %s", err)
+        return
+    record = getattr(coordinator, "record_heartbeat", None)
+    if callable(record):
+        record(result)
 
 
 async def async_remote_control(
@@ -63,6 +88,7 @@ async def async_remote_control(
     """
     await coordinator.async_inc_invoke()
     vin = getattr(vehicle, "vin", "unknown")
+    await _async_heartbeat(hass, coordinator, vehicle)
     try:
         accepted = await hass.async_add_executor_job(
             vehicle.do_remote_control, command, service_id, setting

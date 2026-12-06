@@ -47,6 +47,13 @@ When one of these modes changes, the integration fires a `zeekr_ev_mode_event` e
 - **Rejected commands are reported.** If the Zeekr cloud refuses a command, it is logged as a warning with Zeekr's code and message, and buttons, covers, locks, the charge limit and climate/seat selects show an error instead of pretending it worked.
 - **Climate and Sentry Mode no longer flip back.** The car can take seconds to minutes to report a new state. The requested state is now held for up to 5 minutes until the car confirms it, with follow-up refreshes in that window, so an accepted command no longer looks ignored.
 - **Session recovery.** If a poll fails because the account was "logged in elsewhere" (code 079021), the integration logs in again once and retries, instead of going unavailable. This is rate-limited to once per minute.
+- **Online-device heartbeat.** Before each command, the integration tells Zeekr that Home Assistant is the account's online device (`app/hb`), as the official app does. The car may only act on cloud commands from the online device. The heartbeat is per account, so it doesn't affect the owner's phone. Turn it off under **Configure** if it causes trouble. (From [stormshaker's fork](https://github.com/stormshaker/zeekr_homeassistant/tree/command-result).)
+- **Charge limit confirmed by the car.** After setting the charge limit, the integration re-reads it from the car about 15 and 30 seconds later, as the official app does. The Charging Limit entity's `last_command_*` attributes show whether the car confirmed it, and a `zeekr_ev_command_result` event is fired with the outcome. If the car doesn't confirm, the entity goes back to what the car reports.
+
+### Adaptive polling
+
+- **Faster while driving.** While the car is on or moving, it's polled every 60 seconds (set under **Configure**; 0 turns it off, minimum 15 s), so location, speed and battery follow the drive. It goes back to the normal interval once parked. (Idea from [DD007De's fork](https://github.com/DD007De/zeekr_homeassistant).)
+- **Lighter while asleep.** Each poll is a status request plus about seven others (charging, plans, journey log, remote state and so on). While the car is in deep sleep and unplugged none of those can change, so only the status is fetched and the rest is reused. Everything is still refreshed on the way into sleep, after any command, when you press **Poll Vehicle Data**, and at least every 60 minutes. Turn it off under **Configure**. (From [roebenk's fork](https://github.com/roebenk/zeekr_homeassistant/tree/smart-polling).)
 
 ### Owner-account journey log
 

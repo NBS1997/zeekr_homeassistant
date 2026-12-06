@@ -365,6 +365,8 @@ def _build_diagnostics(
             if update_interval is not None
             else None,
             "vehicle_count": len(vin_labels),
+            "command_heartbeat": getattr(coordinator, "command_heartbeat", None),
+            "last_heartbeat": getattr(coordinator, "last_heartbeat", None),
             "stale_status_polls": _scrub(
                 getattr(coordinator, "_stale_count", None) or {}, vin_labels
             ),

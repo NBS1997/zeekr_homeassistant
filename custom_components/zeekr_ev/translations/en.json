@@ -67,11 +67,19 @@
           "vin_key": "VIN key",
           "vin_iv": "VIN IV",
           "drive_side": "Drive side",
-          "use_local_api": "Use local API (custom_components/zeekr_ev_api)"
+          "use_local_api": "Use local API (custom_components/zeekr_ev_api)",
+          "driving_polling_interval": "Polling interval while driving (seconds, 0 = off)",
+          "smart_polling": "Smart polling while the car sleeps",
+          "sleep_full_refresh_interval": "Full refresh while asleep (minutes)",
+          "command_heartbeat": "Send app heartbeat before commands"
         },
         "data_description": {
           "owner_username": "Only needed for on-demand journey-log pulls (the trip history is owner-gated). Leave blank to disable the Pull Journey Log button. A pull signs the owner's phone out of the Zeekr app.",
-          "use_local_api": "Enable to use the local zeekr_ev_api folder from custom_components. Disable to use an installed package (pip)."
+          "use_local_api": "Enable to use the local zeekr_ev_api folder from custom_components. Disable to use an installed package (pip).",
+          "driving_polling_interval": "Used while the car is on or moving, so location, speed and battery track the drive. Each poll is several API requests; minimum 15 s.",
+          "smart_polling": "While the car is in deep sleep and unplugged, fetch only the main status and reuse everything else. A full poll still runs on the way into sleep, after any command, on Poll Vehicle Data, and at the refresh interval below.",
+          "sleep_full_refresh_interval": "With smart polling on, how often everything is refreshed while the car sleeps.",
+          "command_heartbeat": "Mark Home Assistant as the account's online device right before each command, as the official app does. The car may only act on commands from the online device."
         }
       }
     },

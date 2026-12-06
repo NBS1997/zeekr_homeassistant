@@ -26,7 +26,15 @@ from .const import (
     CONF_OWNER_PASSWORD,
     CONF_OWNER_USERNAME,
     CONF_PASSWORD_PUBLIC_KEY,
+    CONF_COMMAND_HEARTBEAT,
+    CONF_DRIVING_POLLING_INTERVAL,
     CONF_POLLING_INTERVAL,
+    CONF_SLEEP_FULL_REFRESH_INTERVAL,
+    CONF_SMART_POLLING,
+    DEFAULT_COMMAND_HEARTBEAT,
+    DEFAULT_DRIVING_POLLING_INTERVAL,
+    DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
+    DEFAULT_SMART_POLLING,
     CONF_PROD_SECRET,
     CONF_VIN_IV,
     CONF_VIN_KEY,
@@ -40,6 +48,7 @@ from .const import (
     VTM_MIN_DURATION,
 )
 from . import extras
+from .polling import PollPlanner, driving_interval_from_seconds
 from .drain import ParkedDrainTracker
 from .request_stats import ZeekrRequestStats
 from .routes import normalize_route, to_geojson
@@ -344,6 +353,36 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             f"{DOMAIN}.{entry.entry_id}.owner_routes",
         )
         polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
+        # Adaptive polling (polling.py): faster while driving, status-only
+        # while the car is asleep and unplugged.
+        self.poll_planner = PollPlanner(
+            normal_interval=timedelta(minutes=polling_interval),
+            driving_interval=driving_interval_from_seconds(
+                entry.data.get(
+                    CONF_DRIVING_POLLING_INTERVAL, DEFAULT_DRIVING_POLLING_INTERVAL
+                )
+            ),
+            smart_polling=bool(
+                entry.data.get(CONF_SMART_POLLING, DEFAULT_SMART_POLLING)
+            ),
+            full_refresh=timedelta(
+                minutes=max(
+                    1,
+                    int(
+                        entry.data.get(
+                            CONF_SLEEP_FULL_REFRESH_INTERVAL,
+                            DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
+                        )
+                    ),
+                )
+            ),
+        )
+        # Send app/hb before each command (remote.py / heartbeat.py), and keep
+        # the last result for diagnostics.
+        self.command_heartbeat: bool = bool(
+            entry.data.get(CONF_COMMAND_HEARTBEAT, DEFAULT_COMMAND_HEARTBEAT)
+        )
+        self.last_heartbeat: dict | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -995,6 +1034,19 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # Primary status fetch succeeded — clear any stale streak for this VIN.
         self._stale_count.pop(vehicle.vin, None)
 
+        now = monotonic()
+        if not self.poll_planner.needs_full_poll(vehicle.vin, vehicle_data, now):
+            _LOGGER.debug(
+                "%s is in deep sleep and unplugged; skipping secondary endpoints",
+                vehicle.vin,
+            )
+            vehicle_data = self._carry_forward_secondary(vehicle.vin, vehicle_data)
+            drain = self._drain.update(vehicle.vin, vehicle_data, time())
+            if drain is not None:
+                vehicle_data["parkedDrain"] = drain
+            return vehicle.vin, vehicle_data
+        self.poll_planner.mark_full(vehicle.vin, now)
+
         # Define parallel tasks
         async def fetch_remote_control_state():
             try:
@@ -1193,6 +1245,50 @@ class ZeekrCoordinator(DataUpdateCoordinator):
 
         return vehicle.vin, vehicle_data
 
+    def _carry_forward_secondary(self, vin: str, vehicle_data: dict) -> dict:
+        """Fill a status-only poll with everything else from the last snapshot.
+
+        Uses the previous coordinator data (not _last_secondary) so optimistic
+        values written by entities after a command, the owner journey and the
+        slow extras are all kept. Fresh status fields always win.
+        """
+        previous = (self.data or {}).get(vin) or {}
+        for key, value in previous.items():
+            if key not in vehicle_data:
+                vehicle_data[key] = value
+        if isinstance(previous.get("chargingStatus"), dict):
+            vehicle_data["chargingStatus"] = {
+                **previous["chargingStatus"],
+                **(vehicle_data.get("chargingStatus") or {}),
+            }
+        remote_state = (previous.get("additionalVehicleStatus") or {}).get(
+            "remoteControlState"
+        )
+        if remote_state is not None:
+            vehicle_data.setdefault("additionalVehicleStatus", {}).setdefault(
+                "remoteControlState", remote_state
+            )
+        return vehicle_data
+
+    def request_full_poll(self, vin: str) -> None:
+        """Make the next poll of this VIN fetch every endpoint."""
+        self.poll_planner.request_full(vin)
+
+    def record_heartbeat(self, result: dict) -> None:
+        """Keep the last app/hb outcome (shown in diagnostics)."""
+        self.last_heartbeat = {**result, "at": datetime.now(timezone.utc).isoformat()}
+
+    def _apply_polling_interval(self, data: dict[str, dict]) -> None:
+        """Switch between the driving and normal interval for the next poll.
+
+        DataUpdateCoordinator schedules the next refresh from update_interval
+        after each update, so a change here applies to the very next poll.
+        """
+        interval = self.poll_planner.next_interval(list(data.values()))
+        if interval != getattr(self, "update_interval", None):
+            _LOGGER.debug("Zeekr polling interval -> %s", interval)
+            self.update_interval = interval
+
     def _fire_mode_events(self, vin: str, remote_state) -> None:
         """Fire zeekr_ev_mode_event when a remoteControlState *EventId changes.
 
@@ -1370,6 +1466,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
 
             # Update latest poll time on every automatic poll
             self.latest_poll_time = datetime.now().isoformat()
+            self._apply_polling_interval(data)
 
         except Exception as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err
@@ -1381,4 +1478,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 lock.release()
 
     async def async_inc_invoke(self):
+        # Every command passes through here just before it is sent: keep the
+        # next polls full so its result shows up despite smart polling.
+        self.poll_planner.note_command(monotonic())
         await self.request_stats.async_inc_invoke()

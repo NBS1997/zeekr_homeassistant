@@ -2,7 +2,7 @@
 
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -104,3 +104,54 @@ async def test_button_press_rejected_raises_instead_of_passing_silently(hass):
     button.hass = hass
     with pytest.raises(HomeAssistantError, match="Not authorised"):
         await button.async_press()
+
+
+async def test_heartbeat_sent_before_command_when_enabled(hass):
+    calls = []
+    coordinator = SimpleNamespace(
+        async_inc_invoke=AsyncMock(),
+        command_heartbeat=True,
+        record_heartbeat=MagicMock(),
+    )
+    vehicle = _vehicle(True)
+    vehicle.do_remote_control.side_effect = lambda *a: calls.append("command") or True
+
+    def fake_heartbeat(client, vin):
+        calls.append("heartbeat")
+        return {"ok": True, "code": "000000", "variant": "vin"}
+
+    with patch("custom_components.zeekr_ev.remote.send_heartbeat", fake_heartbeat):
+        await async_remote_control(
+            hass, coordinator, vehicle, "start", "RHL", SETTING,
+            action="flash blinkers",
+        )
+    assert calls == ["heartbeat", "command"]
+    coordinator.record_heartbeat.assert_called_once_with(
+        {"ok": True, "code": "000000", "variant": "vin"}
+    )
+
+
+async def test_no_heartbeat_when_disabled(hass):
+    vehicle = _vehicle(True)
+    heartbeat = MagicMock()
+    with patch("custom_components.zeekr_ev.remote.send_heartbeat", heartbeat):
+        await async_remote_control(
+            hass, _coordinator(), vehicle, "start", "RHL", SETTING,
+            action="flash blinkers",
+        )
+    heartbeat.assert_not_called()
+    vehicle.do_remote_control.assert_called_once()
+
+
+async def test_heartbeat_failure_does_not_block_command(hass):
+    coordinator = SimpleNamespace(async_inc_invoke=AsyncMock(), command_heartbeat=True)
+    vehicle = _vehicle(True)
+    with patch(
+        "custom_components.zeekr_ev.remote.send_heartbeat",
+        MagicMock(side_effect=RuntimeError("boom")),
+    ):
+        accepted = await async_remote_control(
+            hass, coordinator, vehicle, "start", "RHL", SETTING,
+            action="flash blinkers",
+        )
+    assert accepted is True
