@@ -68,8 +68,10 @@ def _point_time(tp: object) -> int | None:
     if not isinstance(tp, dict):
         return None
     value = _first(tp, _TIME_KEYS)
+    if value is None:
+        return None
     try:
-        return int(value) if value is not None else None  # type: ignore[arg-type]
+        return int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         return None
 

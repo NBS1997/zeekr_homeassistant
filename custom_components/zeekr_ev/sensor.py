@@ -33,7 +33,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
 from .coordinator import ZeekrCoordinator, journey_trips
 from .places import compute_places
-from .routes import downsample, to_geojson
+from .routes import DEFAULT_MAX_ROUTE_POINTS, downsample, to_geojson
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1272,7 +1272,19 @@ class ZeekrLastRouteSensor(CoordinatorEntity, SensorEntity):
         if not isinstance(route, dict) or not route.get("points"):
             return {}
         points = route["points"]
-        shown = downsample(points)
+        # Fit within the attribute budget: per-point size varies with the
+        # optional time/speed fields, so shrink the target until the serialized
+        # points + GeoJSON actually fit rather than trusting a fixed count.
+        shown: list = []
+        geojson: dict = {"type": "LineString", "coordinates": []}
+        max_pts = DEFAULT_MAX_ROUTE_POINTS
+        while max_pts >= 2:
+            candidate = downsample(points, max_pts)
+            gj = to_geojson(candidate)
+            if len(str(candidate)) + len(str(gj)) <= _JOURNEY_LOG_ATTR_BUDGET:
+                shown, geojson = candidate, gj
+                break
+            max_pts //= 2
         return {
             "vin": self.vin,
             "trip_id": route.get("trip_id"),
@@ -1280,7 +1292,7 @@ class ZeekrLastRouteSensor(CoordinatorEntity, SensorEntity):
             "total_points": len(points),
             "shown_points": len(shown),
             "points": shown,
-            "geojson": to_geojson(shown),
+            "geojson": geojson,
         }
 
     @property
