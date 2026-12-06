@@ -1020,6 +1020,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 f"{DOMAIN}_message",
                 {
                     "vin": vin,
+                    "subtype": m.get("subtype"),
                     "title": m.get("title"),
                     "detail": m.get("detail"),
                     "code": m.get("code"),

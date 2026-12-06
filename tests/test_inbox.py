@@ -36,7 +36,10 @@ def _home(vehicle_sum=182, zeekr_sum=3, notice_id=376898058362839040):
                     "createTime": 1796528135434,
                     "redirectUrl": _redirect(),
                 },
-                "statistics": {"NOTICE": {"id": notice_id, "unReadNum": vehicle_sum}},
+                "statistics": {
+                    "NOTICE": {"id": notice_id, "unReadNum": vehicle_sum},
+                    "ALERT": {"id": 376898017912971264, "unReadNum": 1},
+                },
             },
             "ZEEKR": {
                 "name": "ZEEKR", "sum": zeekr_sum,
@@ -68,7 +71,8 @@ def _list(ids=(733863460182302721, 733863460182302700)):
 # --- parsing ---------------------------------------------------------------
 
 def test_parse_inbox_categories_and_codes():
-    out = inbox.parse_inbox(_home(), _list())
+    msgs = inbox.parse_messages(_list(), "NOTICE")
+    out = inbox.parse_inbox(_home(), msgs)
     assert out["vehicleUnread"] == 182
     assert out["zeekrUnread"] == 3
     assert out["latest"]["title"] == "Charging status reminder"
@@ -78,6 +82,7 @@ def test_parse_inbox_categories_and_codes():
     assert out["latest"]["time"] == datetime.fromtimestamp(1796528135434 / 1000, tz=timezone.utc)
     assert len(out["messages"]) == 2
     assert out["messages"][0]["code"] == "RVS"
+    assert out["messages"][0]["subtype"] == "NOTICE"
 
 
 def test_codes_from_redirect_strips_personal_data():
@@ -95,20 +100,31 @@ def test_parse_inbox_rejects_failure():
     assert inbox.parse_inbox({"success": True, "data": None}, None) is None
 
 
-def test_fetch_inbox_uses_app_host_and_type_id():
+def test_fetch_inbox_pulls_notice_and_alert():
     client = MagicMock()
     client.app_server_host = "https://host/overseas-app/"
     calls = []
 
     def fake_get(c, url):
         calls.append(url)
-        return _home() if url.endswith("member/inbox/home") else _list()
+        if url.endswith("member/inbox/home"):
+            return _home()
+        if "customTypeId=376898017912971264" in url:  # ALERT
+            return _list(ids=(733863460182302999,))
+        return _list()  # NOTICE
 
     with patch("zeekr_ev_api.network.customGet", fake_get):
         out = inbox.fetch_inbox(client, VIN)
     assert out["vehicleUnread"] == 182
     assert any("member/inbox/home" in u for u in calls)
-    assert any("customTypeId=376898058362839040" in u and "pageSize=20" in u for u in calls)
+    # Both subtypes are listed.
+    assert any("customTypeId=376898058362839040" in u for u in calls)  # NOTICE
+    assert any("customTypeId=376898017912971264" in u for u in calls)  # ALERT
+    subtypes = {m["subtype"] for m in out["messages"]}
+    assert subtypes == {"NOTICE", "ALERT"}
+    # Newest-first by id: the ALERT (highest id) is first.
+    assert out["messages"][0]["id"] == 733863460182302999
+    assert out["messages"][0]["subtype"] == "ALERT"
 
 
 # --- coordinator events ----------------------------------------------------
@@ -128,11 +144,13 @@ async def test_message_events_fire_only_for_new_ids():
     coordinator._fire_message_events(VIN, msgs)  # first poll: record only
     assert fired == []
     msgs2 = {"messages": msgs["messages"] + [
-        {"id": 102, "title": "C", "detail": "c", "code": "THEFT", "titleCode": "Z", "time": None}]}
+        {"id": 102, "subtype": "ALERT", "title": "C", "detail": "c",
+         "code": "THEFT", "titleCode": "Z", "time": None}]}
     coordinator._fire_message_events(VIN, msgs2)
     assert len(fired) == 1
     name, data = fired[0]
     assert name == "zeekr_ev_message" and data["code"] == "THEFT" and data["vin"] == VIN
+    assert data["subtype"] == "ALERT"
 
 
 @pytest.mark.asyncio

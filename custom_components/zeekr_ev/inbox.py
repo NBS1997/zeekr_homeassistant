@@ -96,13 +96,25 @@ def _parse_category(block: Any) -> dict:
     return {"unread": block.get("sum") or 0, "latest": latest}
 
 
-def _vehicle_notice_type_id(home: dict) -> Any:
-    """The customTypeId used to list VEHICLE notices."""
+# Vehicle message subtypes to pull into the event feed. NOTICE = reminders
+# (charging, service), ALERT = alarms (theft, tow, collision, sentry). LOG is
+# left out: it is just a confirmation of every remote command, which would be
+# noisy as events. Each subtype's customTypeId comes from inbox/home.
+FEED_SUBTYPES = ("NOTICE", "ALERT")
+
+
+def _subtype_type_ids(home: dict) -> dict:
+    """{subtype: customTypeId} for the VEHICLE category, from inbox/home."""
     stats = ((home.get(VEHICLE_CATEGORY) or {}).get("statistics")) or {}
-    return (stats.get("NOTICE") or {}).get("id")
+    out = {}
+    for sub in FEED_SUBTYPES:
+        tid = (stats.get(sub) or {}).get("id")
+        if tid is not None:
+            out[sub] = tid
+    return out
 
 
-def parse_messages(resp: Any) -> list[dict]:
+def parse_messages(resp: Any, subtype: str | None = None) -> list[dict]:
     """The message-list response -> clean, newest-first message dicts."""
     data = _ok_data(resp)
     if not isinstance(data, dict):
@@ -114,6 +126,7 @@ def parse_messages(resp: Any) -> list[dict]:
         out.append(
             {
                 "id": obj.get("id"),
+                "subtype": subtype,
                 "title": obj.get("title"),
                 "detail": obj.get("detail"),
                 "time": _to_dt(obj.get("sendTime")),
@@ -124,8 +137,8 @@ def parse_messages(resp: Any) -> list[dict]:
     return out
 
 
-def parse_inbox(home_resp: Any, messages_resp: Any) -> dict | None:
-    """Combine inbox/home + the VEHICLE message list into one state dict."""
+def parse_inbox(home_resp: Any, messages: list[dict] | None) -> dict | None:
+    """Combine inbox/home with a pre-merged VEHICLE message list."""
     home = _ok_data(home_resp)
     if not isinstance(home, dict):
         return None
@@ -136,25 +149,28 @@ def parse_inbox(home_resp: Any, messages_resp: Any) -> dict | None:
         "zeekrUnread": zeekr["unread"],
         "latest": vehicle["latest"],
         "zeekrLatest": zeekr["latest"],
-        "messages": parse_messages(messages_resp),
+        "messages": messages or [],
     }
 
 
 def fetch_inbox(client: Any, vin: str | None = None) -> dict | None:
-    """Blocking: fetch inbox/home + the VEHICLE message list. Run in the executor.
+    """Blocking: fetch inbox/home + the VEHICLE message lists. Run in the executor.
 
-    ``vin`` is accepted (the coordinator calls every extra with it) but unused:
-    the inbox is per-account, not per-vehicle.
+    Pulls the NOTICE and ALERT subtypes (``FEED_SUBTYPES``) so both reminders
+    and alarms reach the event feed. ``vin`` is accepted (the coordinator calls
+    every extra with it) but unused: the inbox is per-account, not per-vehicle.
     """
     home_resp = _app_get(client, INBOX_HOME_PATH)
     home = _ok_data(home_resp)
-    messages_resp = None
+    messages: list[dict] = []
     if isinstance(home, dict):
-        type_id = _vehicle_notice_type_id(home)
-        if type_id is not None:
-            messages_resp = _app_get(
+        for subtype, type_id in _subtype_type_ids(home).items():
+            resp = _app_get(
                 client,
                 f"{INBOX_LIST_PATH}?customTypeId={type_id}"
                 f"&pageNum=1&pageSize={MESSAGE_LIST_SIZE}",
             )
-    return parse_inbox(home_resp, messages_resp)
+            messages.extend(parse_messages(resp, subtype))
+    # Newest first, by the monotonically increasing message id.
+    messages.sort(key=lambda m: m.get("id") or 0, reverse=True)
+    return parse_inbox(home_resp, messages)
