@@ -67,8 +67,16 @@ Write-Host ""
 # `*` makes net use PROMPT for the password interactively (never on the command
 # line, never stored by this script).
 cmd /c "net use ${driveRoot} /delete /y" 2>$null | Out-Null
+
+# A Samba username containing '@' (e.g. an email) would be parsed by Windows as
+# user@domain (UPN) and the wrong name sent to the server. Prefixing it with a
+# backslash-separated "domain" disables that split; a standalone Samba server
+# ignores the domain part, so the host name is a harmless placeholder. Skip the
+# prefix if the caller already passed DOMAIN\user.
+if ($User -match '\\') { $authUser = $User } else { $authUser = "$HaHost\$User" }
+
 Write-Host "Connecting to $unc as '$User' (you'll be prompted for the password)..."
-cmd /c "net use ${driveRoot} `"$unc`" /user:$User *"
+cmd /c "net use ${driveRoot} `"$unc`" /user:`"$authUser`" *"
 if ($LASTEXITCODE -ne 0) {
     throw "Could not connect to $unc (net use exit $LASTEXITCODE). Check the host, the Samba add-on, and the username."
 }
