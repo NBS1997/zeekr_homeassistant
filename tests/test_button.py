@@ -6,6 +6,7 @@ from custom_components.zeekr_ev.button import (
     ZeekrVentilateWindowsButton,
     ZeekrParkingComfortDisableButton,
     ZeekrForceUpdateButton,
+    ZeekrPullOwnerJourneyButton,
     async_setup_entry,
 )
 from custom_components.zeekr_ev.const import DOMAIN
@@ -18,17 +19,22 @@ class MockVehicle:
 
 
 class MockCoordinator:
-    def __init__(self, vehicles):
+    def __init__(self, vehicles, owner_creds=False):
         self.vehicles = vehicles
         self.data = {v.vin: {} for v in vehicles}
         self.async_inc_invoke = AsyncMock()
         self.async_request_refresh = AsyncMock()
+        self.async_pull_owner_journey = AsyncMock(return_value={})
+        self._owner_creds = owner_creds
 
     def get_vehicle_by_vin(self, vin):
         for v in self.vehicles:
             if v.vin == vin:
                 return v
         return None
+
+    def has_owner_credentials(self):
+        return self._owner_creds
 
 
 class DummyConfig:
@@ -191,6 +197,20 @@ async def test_force_update_button():
 
 
 @pytest.mark.asyncio
+async def test_pull_owner_journey_button():
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    coordinator = MockCoordinator([vehicle])
+
+    button = ZeekrPullOwnerJourneyButton(coordinator, vin)
+    button.hass = DummyHass()
+
+    await button.async_press()
+
+    coordinator.async_pull_owner_journey.assert_called_once_with(vin)
+
+
+@pytest.mark.asyncio
 async def test_button_async_setup_entry(mock_config_entry):
     vin = "VIN1"
     vehicle = MockVehicle(vin)
@@ -205,6 +225,7 @@ async def test_button_async_setup_entry(mock_config_entry):
 
     assert async_add_entities.called
     entities = async_add_entities.call_args[0][0]
+    # No owner creds configured -> the owner-journey button is not offered.
     assert len(entities) == 5
 
     # Check all button types are present
@@ -213,3 +234,27 @@ async def test_button_async_setup_entry(mock_config_entry):
     assert any(isinstance(e, ZeekrVentilateWindowsButton) for e in entities)
     assert any(isinstance(e, ZeekrParkingComfortDisableButton) for e in entities)
     assert any(isinstance(e, ZeekrForceUpdateButton) for e in entities)
+    assert not any(
+        isinstance(e, ZeekrPullOwnerJourneyButton) for e in entities
+    )
+
+
+@pytest.mark.asyncio
+async def test_button_async_setup_entry_with_owner_creds(mock_config_entry):
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    coordinator = MockCoordinator([vehicle], owner_creds=True)
+
+    hass = DummyHass()
+    hass.data[DOMAIN] = {mock_config_entry.entry_id: coordinator}
+
+    async_add_entities = MagicMock()
+
+    await async_setup_entry(hass, mock_config_entry, async_add_entities)
+
+    entities = async_add_entities.call_args[0][0]
+    # Owner creds configured -> the owner-journey pull button is added.
+    assert len(entities) == 6
+    assert any(
+        isinstance(e, ZeekrPullOwnerJourneyButton) for e in entities
+    )

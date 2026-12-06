@@ -81,7 +81,7 @@ class ParkedDrainTracker:
                 and odometer != period.odometer
             )
         )
-        if ended:
+        if ended and period is not None:
             # Measure the finished period up to the last poll at which the car
             # was still parked, so a drive or charge does not count as drain.
             finished = self._rate(period, period.last_soc, period.last_seen)

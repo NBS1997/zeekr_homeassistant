@@ -1,6 +1,8 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
 import pytest
 import asyncio
+from homeassistant.exceptions import HomeAssistantError
 from custom_components.zeekr_ev.coordinator import ZeekrCoordinator
 from custom_components.zeekr_ev.const import DOMAIN
 
@@ -47,7 +49,7 @@ def mock_data_update_coordinator_init(self, hass, logger, name, update_interval=
     self.name = name
     self.update_interval = update_interval
     self.data = None  # matches DataUpdateCoordinator, which initialises data to None
-    self._listeners = []
+    self._listeners = {}  # HA keys listeners by remove-callback; values() is iterated
     self._micro_controller = MagicMock()
 
 
@@ -901,6 +903,41 @@ async def test_coordinator_reclaims_session_on_bump_and_retries():
             coordinator._unsub_reset()
 
 
+def _owner_coordinator(vin="VIN1", owner_creds=True):
+    """Coordinator wired to a mock vehicle, with owner creds on the entry."""
+    vehicle = _vehicle_with_journey_log(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator.vehicles = [vehicle]
+    coordinator.data = {vin: {}}
+    if owner_creds:
+        coordinator.entry.data = {
+            "polling_interval": 60,
+            "owner_username": "owner@example.com",
+            "owner_password": "s3cret",
+        }
+    else:
+        coordinator.entry.data = {"polling_interval": 60}
+    return coordinator
+
+
+@pytest.mark.asyncio
+async def test_owner_journey_overrides_shared_log():
+    """A manual owner pull overrides the (owner-gated) shared journey log."""
+    vin = "VIN1"
+    vehicle = _vehicle_with_journey_log(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator._owner_journey = {vin: {"total": 3, "data": [{"tripId": 9}]}}
+    coordinator._owner_journey_pulled_at = {vin: "2026-12-06T00:00:00+00:00"}
+
+    try:
+        _, data = await coordinator._async_update_vehicle(vehicle)
+        assert data["journeyLog"] == {"total": 3, "data": [{"tripId": 9}]}
+        assert data["journeyLogOwnerPulledAt"] == "2026-12-06T00:00:00+00:00"
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
 @pytest.mark.asyncio
 async def test_coordinator_bump_then_still_bumped_serves_stale():
     """If the retry is still bumped, carry-forward/stale handling takes over."""
@@ -918,6 +955,38 @@ async def test_coordinator_bump_then_still_bumped_serves_stale():
         assert vehicle.get_status.call_count == 2
         assert result == (vin, previous[vin])
         assert coordinator._stale_count.get(vin) == 1
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_success():
+    """Owner pull logs in, stores the slot, merges into data, summarises."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(
+            return_value={"total": 2, "data": [{"tripId": 1}, {"tripId": 2}]}
+        ),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+
+        assert summary == {vin: 2}
+        owner_client.login.assert_called_once()
+        owner_vehicle.get_journey_log.assert_called_once_with(page_size=50)
+        assert coordinator._owner_journey[vin]["total"] == 2
+        assert coordinator.data[vin]["journeyLog"]["total"] == 2
+        assert coordinator.data[vin]["journeyLogOwnerPulledAt"]
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
@@ -952,6 +1021,68 @@ async def test_non_bump_error_does_not_reclaim():
         await coordinator._async_update_vehicle(vehicle)
         coordinator.client.login.assert_not_called()
         assert vehicle.get_status.call_count == 1
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_requires_credentials():
+    """Without owner creds the pull raises and never builds a client."""
+    coordinator = _owner_coordinator(owner_creds=False)
+    assert coordinator.has_owner_credentials() is False
+
+    try:
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_pull_owner_journey("VIN1")
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+def test_journey_trips_tolerates_both_shapes():
+    """journey_trips reads rows from the documented `list` or the live `data`."""
+    from custom_components.zeekr_ev.coordinator import journey_trips
+
+    assert journey_trips({"total": 2, "list": [{"tripId": 1}, {"tripId": 2}]}) == [
+        {"tripId": 1},
+        {"tripId": 2},
+    ]
+    # Live owner responses nest rows under `data` with `list` empty/absent.
+    assert journey_trips({"total": 1, "list": [], "data": [{"tripId": 9}]}) == [
+        {"tripId": 9}
+    ]
+    assert journey_trips({"total": 1, "data": [{"tripId": 9}]}) == [{"tripId": 9}]
+    # Explicit null, missing key, or a non-dict all yield an empty list.
+    assert journey_trips({"total": 0, "data": None}) == []
+    assert journey_trips({}) == []
+    assert journey_trips(None) == []
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_counts_list_shape():
+    """The pull summary counts rows even when the API uses the `list` key."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(
+            return_value={
+                "total": 3,
+                "list": [{"tripId": 1}, {"tripId": 2}, {"tripId": 3}],
+            }
+        ),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        assert summary == {vin: 3}
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()

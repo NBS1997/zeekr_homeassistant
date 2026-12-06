@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from custom_components.zeekr_ev import coordinator as coord_mod
 from custom_components.zeekr_ev import extras
 from custom_components.zeekr_ev.binary_sensor import (
     RC_MODE_SENSORS,

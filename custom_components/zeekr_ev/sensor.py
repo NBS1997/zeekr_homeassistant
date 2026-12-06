@@ -31,7 +31,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
-from .coordinator import ZeekrCoordinator
+from .coordinator import ZeekrCoordinator, journey_trips
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def _latest_journey_trip(data: dict) -> dict:
     is not guaranteed — so we pick the trip with the highest startTime
     explicitly rather than trusting index 0.
     """
-    trips = data.get("journeyLog", {}).get("data") or []
+    trips = journey_trips(data.get("journeyLog"))
     if not trips:
         return {}
     return max(trips, key=lambda t: t.get("startTime") or 0)
@@ -1083,13 +1083,10 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
     def native_value(self):
         """Return number of loaded trips."""
         data = self.coordinator.data.get(self.vin, {})
-        journey_log = data.get("journeyLog", {})
-        # The API sometimes returns {"data": null} (e.g. zero trips on record)
-        # instead of omitting the key or returning []. dict.get(key, default)
-        # only applies the default when the key is *absent*, so an explicit
-        # null still comes back as None here and len(None) raises TypeError.
-        # Match the same "or []" guard already used by _latest_journey_trip().
-        trips = journey_log.get("data") or []
+        # journey_trips() tolerates both the documented ``list`` shape and the
+        # ``data`` nesting seen live, and returns [] for an explicit null or a
+        # missing key, so len() is always safe.
+        trips = journey_trips(data.get("journeyLog"))
         return len(trips)
 
     @property
@@ -1105,7 +1102,7 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
         """
         data = self.coordinator.data.get(self.vin, {})
         journey_log = data.get("journeyLog", {})
-        trips_raw = journey_log.get("data", [])
+        trips_raw = journey_trips(journey_log)
 
         if not trips_raw:
             return {}
@@ -1158,12 +1155,18 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
                 break
             trips.append(entry)
 
-        return {
+        attributes = {
             "vin": self.vin,
             "trips": trips,
             "displayed_trips": len(trips),
             "total_trips": journey_log.get("total", 0),
         }
+        # Present only when the data came from a manual owner-account pull, so
+        # the dashboard can show how fresh the (otherwise owner-gated) trips are.
+        owner_pulled_at = data.get("journeyLogOwnerPulledAt")
+        if owner_pulled_at:
+            attributes["owner_pulled_at"] = owner_pulled_at
+        return attributes
 
     @property
     def device_info(self):

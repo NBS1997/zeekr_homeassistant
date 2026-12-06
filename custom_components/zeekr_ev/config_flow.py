@@ -13,6 +13,8 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_HMAC_ACCESS_KEY,
     CONF_HMAC_SECRET_KEY,
+    CONF_OWNER_PASSWORD,
+    CONF_OWNER_USERNAME,
     CONF_PASSWORD,
     CONF_PASSWORD_PUBLIC_KEY,
     CONF_POLLING_INTERVAL,
@@ -387,6 +389,22 @@ class ZeekrEVAPIOptionsFlowHandler(config_entries.OptionsFlow):
                     ): str,
                     vol.Required(
                         CONF_PASSWORD, default=data.get(CONF_PASSWORD, "")
+                    ): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD
+                        )
+                    ),
+                    # Optional owner-account creds for the on-demand journey
+                    # pull (owner-gated trip log). Leaving them blank disables
+                    # the Pull Journey button/service. Logging in as the owner
+                    # bumps the owner's phone out of the Zeekr app.
+                    vol.Optional(
+                        CONF_OWNER_USERNAME,
+                        default=data.get(CONF_OWNER_USERNAME, ""),
+                    ): str,
+                    vol.Optional(
+                        CONF_OWNER_PASSWORD,
+                        default=data.get(CONF_OWNER_PASSWORD, ""),
                     ): selector.TextSelector(
                         selector.TextSelectorConfig(
                             type=selector.TextSelectorType.PASSWORD
