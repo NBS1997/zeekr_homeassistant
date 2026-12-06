@@ -19,6 +19,7 @@ class MockVehicle:
 class MockClient:
     def __init__(self, vehicles):
         self.get_vehicle_list = MagicMock(return_value=vehicles)
+        self.login = MagicMock()
 
 
 class DummyConfig:
@@ -858,6 +859,99 @@ async def test_vtm_status_carries_forward_after_discovery():
 
         assert second["vtmStatus"] == first["vtmStatus"]
         assert coordinator._secondary_stale_count[("VIN1", "vtmStatus")] == 1
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+# A status error carrying the single-session "logged in elsewhere" code.
+_BUMP_ERROR = Exception(
+    "Failed to get vehicle status: {'code': '079021', 'msg': "
+    "'The account is currently logged in elsewhere.'}"
+)
+
+
+def test_is_session_bumped_detects_079021():
+    """The 079021 business code is recognised in a stringified fetch error."""
+    from custom_components.zeekr_ev.coordinator import _is_session_bumped
+
+    assert _is_session_bumped(_BUMP_ERROR) is True
+    assert _is_session_bumped(Exception("API Error")) is False
+
+
+@pytest.mark.asyncio
+async def test_coordinator_reclaims_session_on_bump_and_retries():
+    """A 079021 failure triggers one re-login, then the retry succeeds."""
+    vin = "VIN1"
+    good_status = {"additionalVehicleStatus": {"foo": "bar"}}
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.side_effect = [_BUMP_ERROR, good_status]
+    coordinator = _coordinator_with_vehicle(vehicle)
+
+    try:
+        result = await coordinator._async_update_vehicle(vehicle)
+        assert result == (vin, good_status)
+        # Reclaimed exactly once, and the status fetch was retried.
+        coordinator.client.login.assert_called_once_with(relogin=True)
+        assert vehicle.get_status.call_count == 2
+        # A reclaimed-and-confirmed poll leaves no stale streak behind.
+        assert vin not in coordinator._stale_count
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_coordinator_bump_then_still_bumped_serves_stale():
+    """If the retry is still bumped, carry-forward/stale handling takes over."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.side_effect = _BUMP_ERROR
+    coordinator = _coordinator_with_vehicle(vehicle)
+    previous = {vin: {"additionalVehicleStatus": {"foo": "bar"}}}
+    coordinator.data = previous
+
+    try:
+        result = await coordinator._async_update_vehicle(vehicle)
+        # Reclaim attempted once; retry still failed, so serve last-known.
+        coordinator.client.login.assert_called_once_with(relogin=True)
+        assert vehicle.get_status.call_count == 2
+        assert result == (vin, previous[vin])
+        assert coordinator._stale_count.get(vin) == 1
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_reclaim_session_is_rate_limited():
+    """Reclaim re-logs in at most once per cooldown window."""
+    vehicle = MockVehicle("VIN1")
+    coordinator = _coordinator_with_vehicle(vehicle)
+
+    try:
+        await coordinator._reclaim_session()
+        await coordinator._reclaim_session()
+        # The second call is inside the cooldown, so no second login.
+        coordinator.client.login.assert_called_once_with(relogin=True)
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_non_bump_error_does_not_reclaim():
+    """A non-079021 fetch error never triggers a re-login."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.side_effect = Exception("API Error")
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator.data = {vin: {"additionalVehicleStatus": {"foo": "bar"}}}
+
+    try:
+        await coordinator._async_update_vehicle(vehicle)
+        coordinator.client.login.assert_not_called()
+        assert vehicle.get_status.call_count == 1
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
