@@ -43,3 +43,38 @@ refresh_journey_owner:
       example: "LXXXA1SXXXN022XXX"
       selector:
         text:
+
+pull_owner_trackpoints:
+  name: Pull Route / Trackpoints (Owner)
+  description: >-
+    Pull one trip's GPS route (trackpoints) using the owner account (the
+    trackpoint endpoint is owner-gated; the shared account is refused). Logs in
+    once as the owner account, which signs the owner's phone out of the Zeekr
+    app. Returns the ordered points and a GeoJSON LineString, and updates the
+    Last Route sensor. Owner credentials must be set in the integration options.
+  fields:
+    vin:
+      name: VIN
+      description: "The vehicle to pull the route for."
+      required: true
+      example: "LXXXA1SXXXN022XXX"
+      selector:
+        text:
+    trip_id:
+      name: Trip ID
+      description: "tripId of the trip (from the Journey Log 'trips' attribute)."
+      required: true
+      example: 123456
+      selector:
+        number:
+          mode: box
+          min: 0
+    trip_report_time:
+      name: Trip report time
+      description: "reportTime of the trip (from the Journey Log 'trips' attribute)."
+      required: true
+      example: 1700000000000
+      selector:
+        number:
+          mode: box
+          min: 0

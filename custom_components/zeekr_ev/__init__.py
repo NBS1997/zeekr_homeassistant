@@ -39,6 +39,7 @@ _LOGGER: logging.Logger = logging.getLogger(__package__)
 # Service constants
 SERVICE_GET_TRIP_TRACKPOINTS = "get_trip_trackpoints"
 SERVICE_REFRESH_JOURNEY_OWNER = "refresh_journey_owner"
+SERVICE_PULL_OWNER_TRACKPOINTS = "pull_owner_trackpoints"
 ATTR_VIN = "vin"
 ATTR_TRIP_ID = "trip_id"
 ATTR_TRIP_REPORT_TIME = "trip_report_time"
@@ -55,6 +56,14 @@ SERVICE_GET_TRIP_TRACKPOINTS_SCHEMA = vol.Schema(
 SERVICE_REFRESH_JOURNEY_OWNER_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_VIN): cv.string,
+    }
+)
+
+SERVICE_PULL_OWNER_TRACKPOINTS_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_VIN): cv.string,
+        vol.Required(ATTR_TRIP_ID): cv.positive_int,
+        vol.Required(ATTR_TRIP_REPORT_TIME): cv.positive_int,
     }
 )
 
@@ -281,6 +290,27 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             )
         return {"trips_by_vin": summaries}
 
+    async def async_pull_owner_trackpoints(call: ServiceCall) -> ServiceResponse:
+        """Pull a trip's GPS route via the owner account (one-shot, bumps phone)."""
+        vin = call.data[ATTR_VIN]
+        trip_id = call.data[ATTR_TRIP_ID]
+        trip_report_time = call.data[ATTR_TRIP_REPORT_TIME]
+
+        for entry_id, coord in hass.data[DOMAIN].items():
+            if entry_id.startswith("_") or not isinstance(coord, ZeekrCoordinator):
+                continue
+            if not coord.has_owner_credentials():
+                continue
+            if not coord.get_vehicle_by_vin(vin):
+                continue
+            return await coord.async_pull_owner_trackpoints(
+                vin, trip_id, trip_report_time
+            )
+
+        raise HomeAssistantError(
+            f"No vehicle with owner credentials configured for VIN {vin}"
+        )
+
     # Only register if not already registered
     if not hass.services.has_service(DOMAIN, SERVICE_GET_TRIP_TRACKPOINTS):
         hass.services.async_register(
@@ -302,6 +332,18 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         )
         _LOGGER.debug(
             "Registered service: %s.%s", DOMAIN, SERVICE_REFRESH_JOURNEY_OWNER
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_PULL_OWNER_TRACKPOINTS):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_PULL_OWNER_TRACKPOINTS,
+            async_pull_owner_trackpoints,
+            schema=SERVICE_PULL_OWNER_TRACKPOINTS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+        _LOGGER.debug(
+            "Registered service: %s.%s", DOMAIN, SERVICE_PULL_OWNER_TRACKPOINTS
         )
 
 
@@ -326,6 +368,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.services.async_remove(DOMAIN, SERVICE_REFRESH_JOURNEY_OWNER)
         _LOGGER.debug(
             "Unregistered service: %s.%s", DOMAIN, SERVICE_REFRESH_JOURNEY_OWNER
+        )
+        hass.services.async_remove(DOMAIN, SERVICE_PULL_OWNER_TRACKPOINTS)
+        _LOGGER.debug(
+            "Unregistered service: %s.%s", DOMAIN, SERVICE_PULL_OWNER_TRACKPOINTS
         )
 
     return unloaded

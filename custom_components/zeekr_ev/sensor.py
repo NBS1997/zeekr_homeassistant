@@ -33,6 +33,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
 from .coordinator import ZeekrCoordinator, journey_trips
 from .places import compute_places
+from .routes import downsample, to_geojson
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -600,6 +601,7 @@ async def async_setup_entry(
         # Journey Log sensor with trip history as attributes
         entities.append(ZeekrJourneyLogSensor(coordinator, vin))
         entities.append(ZeekrPlacesSensor(coordinator, vin))
+        entities.append(ZeekrLastRouteSensor(coordinator, vin))
 
         # Car eSIM data plan (fetched every few hours; see extras.py)
         for key, name, field in (
@@ -1227,6 +1229,58 @@ class ZeekrPlacesSensor(CoordinatorEntity, SensorEntity):
             "places": shown,
             "shown_places": len(shown),
             "total_places": len(places),
+        }
+
+    @property
+    def device_info(self):
+        """Return device info."""
+        return {
+            "identifiers": {(DOMAIN, self.vin)},
+            "name": f"Zeekr {self.vin}",
+            "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrLastRouteSensor(CoordinatorEntity, SensorEntity):
+    """The last owner-pulled trip route (GPS trackpoints), for mapping.
+
+    State is the number of points in the most recent route pulled via the
+    ``pull_owner_trackpoints`` service; the attributes carry the points
+    (downsampled to the attribute budget) and a GeoJSON LineString a map/path
+    card can render. Empty until a route has been pulled.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        super().__init__(coordinator)
+        self.vin = vin
+        self._attr_name = "Last Route"
+        self._attr_unique_id = f"{vin}_last_route"
+        self._attr_icon = "mdi:map-marker-distance"
+
+    @property
+    def native_value(self):
+        """Number of points in the last pulled route, or None."""
+        route = self.coordinator.owner_route(self.vin)
+        return route.get("count") if isinstance(route, dict) else None
+
+    @property
+    def extra_state_attributes(self):
+        """The route points (downsampled to budget) and a GeoJSON LineString."""
+        route = self.coordinator.owner_route(self.vin)
+        if not isinstance(route, dict) or not route.get("points"):
+            return {}
+        points = route["points"]
+        shown = downsample(points)
+        return {
+            "vin": self.vin,
+            "trip_id": route.get("trip_id"),
+            "pulled_at": route.get("pulled_at"),
+            "total_points": len(points),
+            "shown_points": len(shown),
+            "points": shown,
+            "geojson": to_geojson(shown),
         }
 
     @property
