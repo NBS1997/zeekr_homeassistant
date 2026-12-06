@@ -18,9 +18,12 @@ It also lets you vary the query parameters (``--days-back``, ``--page-size``,
 ``--current-page``, ``--end-time``) in one run so a bad-parameter cause can be
 told apart from an account/role gate or a signing/endpoint problem.
 
-Client construction reuses ``_build_client`` from the fork's
+Client construction mirrors ``_build_client`` from the fork's
 ``probe_capabilities.py`` (same ``--secrets`` / ``--creds`` / ``--session``
-handling and the 0.1.16-aware login diagnostic).
+handling and the 0.1.16-aware login diagnostic). That logic is vendored
+below rather than imported, because the fork's probe tools live on a separate
+branch and vanish from the shared checkout whenever it is switched; vendoring
+keeps this probe runnable regardless of the fork checkout's current branch.
 
 Usage (shared account -- the one HA logs in with; SAFE, no phone logout):
 
@@ -50,9 +53,6 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-# The fork's probe_capabilities.py holds the login plumbing we reuse. Default to
-# the sibling fork checkout; override with --tools-dir if it lives elsewhere.
-DEFAULT_TOOLS_DIR = r"C:\Dev\ZeekrHA\fork\tools"
 JOURNEY_LOG_PATH = "ms-vehicle-trail/v1.0/journalLog/trip/listForPage"
 
 
@@ -91,18 +91,101 @@ def _confirm_owner(creds_path: str, assume_yes: bool) -> None:
     print()
 
 
-def _import_build_client(tools_dir: str):
-    """Import _build_client from the fork's probe_capabilities.py."""
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
+def _read(path: str) -> str:
+    """Read a UTF-8 text file by path."""
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def _diagnose_login(client: Any, err: Exception) -> None:
+    """Surface why a login was rejected, without leaking any secret.
+
+    login() raises a generic "User check failed" for ANY negative response from
+    the pre-login checkUserV2 call, hiding the cause. Re-issue that one
+    read-only call and print the server's actual code/msg, where the request was
+    routed, and whether the username is an email. No password or token is
+    printed; no session is created and no car command is sent. (Vendored from
+    the fork's probe_capabilities.py.)
+    """
+    from zeekr_ev_api import const, network
+
+    print("\n--- login diagnostic (read-only; nothing sent to the car) ---")
+    print(f"  error: {err}")
+    print(f"  region_code:     {getattr(client, 'region_code', None)!r}")
+    print(f"  usercenter_host: {getattr(client, 'usercenter_host', None)!r}")
+    uname = getattr(client, "username", "") or ""
+    print(f"  username looks like an email (contains '@'): {'@' in uname}")
     try:
-        from probe_capabilities import _build_client  # type: ignore
-    except ImportError as err:
-        raise SystemExit(
-            f"Could not import probe_capabilities from {tools_dir!r}: {err}\n"
-            "Pass --tools-dir pointing at the fork's tools/ directory."
+        resp = network.customPost(
+            client,
+            f"{client.usercenter_host}{const.CHECKUSER_URL}",
+            {"email": client.username, "checkType": "1"},
         )
-    return _build_client
+    except Exception as recall_err:  # noqa: BLE001 - diagnostic, never crash
+        print(f"  checkUserV2 re-call raised: {recall_err}")
+        print("--- end diagnostic ---\n")
+        return
+    if isinstance(resp, dict):
+        shown = {
+            k: resp.get(k)
+            for k in (
+                "success", "code", "msg", "returnCode", "message", "errorCode"
+            )
+            if k in resp
+        }
+    else:
+        shown = {"type": type(resp).__name__}
+    print(f"  checkUserV2 response: {json.dumps(shown, default=str)}")
+    print("--- end diagnostic ---\n")
+
+
+def _login_or_diagnose(client: Any) -> None:
+    """Call client.login(); on an auth failure, print the real reason first."""
+    from zeekr_ev_api.exceptions import AuthException
+
+    try:
+        client.login()
+    except AuthException as err:
+        _diagnose_login(client, err)
+        raise
+
+
+def _build_client(args: argparse.Namespace) -> Any:
+    """Build a logged-in ZeekrClient from a session file or secrets+creds.
+
+    Vendored from the fork's probe_capabilities.py so this probe does not depend
+    on that file being present in the shared fork checkout.
+    """
+    from zeekr_ev_api.client import ZeekrClient
+
+    if args.session:
+        session = json.loads(_read(args.session))
+        client = ZeekrClient(session_data=session)
+        if not client.logged_in:
+            _login_or_diagnose(client)
+        return client
+
+    if not (args.secrets and args.creds):
+        raise SystemExit(
+            "Provide either --session, or both --secrets and --creds "
+            "(see --help)."
+        )
+
+    secrets = json.loads(_read(args.secrets))
+    creds = json.loads(_read(args.creds))
+    client = ZeekrClient(
+        username=creds["username"],
+        password=creds["password"],
+        country_code=creds.get("country_code", "AU"),
+        hmac_access_key=secrets["hmac_access_key"],
+        hmac_secret_key=secrets["hmac_secret_key"],
+        password_public_key=secrets["password_public_key"],
+        prod_secret=secrets["prod_secret"],
+        vin_key=secrets["vin_key"],
+        vin_iv=secrets["vin_iv"],
+    )
+    _login_or_diagnose(client)
+    return client
 
 
 def _journey_post(
@@ -225,8 +308,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--raw", action="store_true",
                         help="also print the raw JSON response(s)")
-    parser.add_argument("--tools-dir", default=DEFAULT_TOOLS_DIR,
-                        help="dir holding the fork's probe_capabilities.py")
     parser.add_argument("--yes", action="store_true",
                         help="skip the owner-login confirmation prompt")
     args = parser.parse_args(argv)
@@ -234,8 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     if _looks_like_owner(args.creds):
         _confirm_owner(args.creds, args.yes)
 
-    build_client = _import_build_client(args.tools_dir)
-    client = build_client(args)
+    client = _build_client(args)
 
     vehicles = client.get_vehicle_list()
     if not vehicles:
