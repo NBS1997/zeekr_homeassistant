@@ -127,9 +127,48 @@ def get_zeekr_client_class(use_local: bool = False):
         ) from ex
 
 
+TRIPS_CARD_FILENAME = "zeekr-trips-card.js"
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType):
     """Set up this integration using YAML is not supported."""
+    await _async_register_trips_card(hass)
     return True
+
+
+async def _async_register_trips_card(hass: HomeAssistant) -> None:
+    """Serve the bundled Zeekr Trips card and register it as a frontend module.
+
+    The card ships inside the integration (www/zeekr-trips-card.js), so a
+    Marketplace install/update brings it along. Serving it and adding it as an
+    extra frontend module makes ``custom:zeekr-trips-card`` available on every
+    dashboard with no manual www/ copy or dashboard resource. The version query
+    busts the browser cache when the integration updates. Best-effort: a
+    failure here never blocks the integration from loading.
+    """
+    if hass.data.get(f"{DOMAIN}_trips_card"):
+        return
+    url = f"/{DOMAIN}/{TRIPS_CARD_FILENAME}"
+    try:
+        from pathlib import Path
+
+        from homeassistant.components.frontend import add_extra_js_url
+        from homeassistant.components.http import StaticPathConfig
+
+        from .const import INTEGRATION_VERSION
+
+        card_path = Path(__file__).parent / "www" / TRIPS_CARD_FILENAME
+        if not card_path.is_file():
+            return
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(url, str(card_path), False)]
+        )
+        add_extra_js_url(hass, f"{url}?v={INTEGRATION_VERSION}")
+    except Exception as err:  # noqa: BLE001 - the card is optional
+        _LOGGER.warning("Could not register the Zeekr Trips card: %s", err)
+        return
+    hass.data[f"{DOMAIN}_trips_card"] = True
+    _LOGGER.debug("Registered Zeekr Trips card at %s", url)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
