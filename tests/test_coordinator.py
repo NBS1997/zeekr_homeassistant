@@ -42,11 +42,12 @@ class DummyHass:
         self.loop = asyncio.get_event_loop()
 
 
-def mock_data_update_coordinator_init(self, hass, logger, name, update_interval=None, update_method=None, request_refresh_debouncer=None):
+def mock_data_update_coordinator_init(self, hass, logger, name, update_interval=None, update_method=None, request_refresh_debouncer=None, config_entry=None):
     """Mock DataUpdateCoordinator.__init__ to set basic attributes."""
     self.hass = hass
     self.logger = logger
     self.name = name
+    self.config_entry = config_entry
     self.update_interval = update_interval
     self.data = None  # matches DataUpdateCoordinator, which initialises data to None
     self._listeners = {}  # HA keys listeners by remove-callback; values() is iterated
@@ -1083,6 +1084,20 @@ async def test_pull_owner_journey_counts_list_shape():
     try:
         summary = await coordinator.async_pull_owner_journey(vin)
         assert summary == {vin: 3}
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+def test_coordinator_passes_config_entry_to_base():
+    """The coordinator must hand its entry to DataUpdateCoordinator, so that
+    async_config_entry_first_refresh works when async_reload_entry calls
+    async_setup_entry directly (options save / reload) outside HA's context."""
+    vehicle = MockVehicle("VIN1")
+    coordinator = _coordinator_with_vehicle(vehicle)
+    try:
+        assert coordinator.config_entry is coordinator.entry
+        assert coordinator.config_entry is not None
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
