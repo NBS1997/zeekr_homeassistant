@@ -264,16 +264,26 @@ def _report(body: dict, resp: Any, dump_raw: bool) -> None:
 
     data = resp.get("data")
     if isinstance(data, dict):
-        trips = data.get("list") or []
+        # The server nests the trip list under data.data (not data.list, which
+        # the library's get_journey_log docstring assumes). Accept either.
+        trips = data.get("list")
+        if not isinstance(trips, list):
+            trips = data.get("data") if isinstance(data.get("data"), list) else []
         print(f"  data.total: {data.get('total')!r}   "
-              f"data.list length: {len(trips)}")
+              f"trip list length: {len(trips)}")
         for t in trips[:3]:
             if isinstance(t, dict):
+                # Field names per the live owner response (differ from the
+                # library docstring): traveledDistance, electricConsumption,
+                # startOdometer/endOdometer; duration is derived from the times.
+                dist = t.get("traveledDistance", t.get("distance"))
+                energy = t.get("electricConsumption", t.get("energyConsumption"))
                 print(
                     f"    - {_fmt_ms(t.get('startTime'))} -> "
                     f"{_fmt_ms(t.get('endTime'))}  "
-                    f"{t.get('distance')} km  {t.get('duration')} s  "
-                    f"{t.get('energyConsumption')} kWh  "
+                    f"{dist} km  avg {t.get('avgSpeed')} km/h  "
+                    f"{energy} (electricConsumption)  "
+                    f"odo {t.get('startOdometer')}->{t.get('endOdometer')}  "
                     f"tripId={t.get('tripId')}"
                 )
         if len(trips) > 3:
