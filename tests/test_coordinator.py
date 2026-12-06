@@ -49,7 +49,7 @@ def mock_data_update_coordinator_init(self, hass, logger, name, update_interval=
     self.name = name
     self.update_interval = update_interval
     self.data = None  # matches DataUpdateCoordinator, which initialises data to None
-    self._listeners = []
+    self._listeners = {}  # HA keys listeners by remove-callback; values() is iterated
     self._micro_controller = MagicMock()
 
 
