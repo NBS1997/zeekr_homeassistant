@@ -110,12 +110,48 @@ const fmtDur = (min) => {
 };
 const n1 = (v) => (v == null ? "" : v.toFixed(1));
 
+const haversineKm = (a, b) => {
+  const R = 6371;
+  const rad = (x) => (x * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLon = rad(b.lon - a.lon);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+};
+const routeKm = (route) => {
+  const pts = ((route && route.points) || []).filter(
+    (p) => p && p.lat != null && p.lon != null
+  );
+  let km = 0;
+  for (let i = 1; i < pts.length; i++) km += haversineKm(pts[i - 1], pts[i]);
+  return pts.length > 1 ? km : null;
+};
+
+// Energy used per trip, estimated. Zeekr gives only whole-number kWh/100 km
+// and whole-number km, and no energy figure. The car's km is the ground
+// truth; the GPS route length refines it only within the car's rounding
+// (±0.5 km), because sparse GPS points under-count short trips.
+const tripKwh = (t, route) => {
+  const cons = tCons(t);
+  const carKm = tDist(t);
+  if (cons == null || carKm == null) return null;
+  let km = carKm;
+  const gps = routeKm(route);
+  if (gps != null) km = Math.min(Math.max(gps, carKm - 0.5), carKm + 0.5);
+  return (cons * Math.max(km, 0)) / 100;
+};
+const tKwh = (t) => (t.__ztcKwh === undefined ? null : t.__ztcKwh);
+
 const COLUMNS = [
   { key: "start", label: "Start", get: tStart, cell: (t) => fmtDate(tStart(t)) },
   { key: "dist", label: "km", get: tDist, cell: (t) => n1(tDist(t)) },
   { key: "dur", label: "Duration", get: tDur, cell: (t) => fmtDur(tDur(t)) },
   { key: "speed", label: "Avg km/h", get: tSpeed, cell: (t) => n1(tSpeed(t)) },
-  { key: "cons", label: "kWh/100", get: tCons, cell: (t) => n1(tCons(t)) },
+  // The car reports kWh/100 km as a whole number; shown to one decimal.
+  { key: "cons", label: "Avg kWh/100", get: tCons, cell: (t) => n1(tCons(t)) },
+  { key: "kwh", label: "kWh used", get: tKwh, cell: (t) => n1(tKwh(t)) },
 ];
 
 class ZeekrTripsCard extends HTMLElement {
@@ -342,6 +378,9 @@ class ZeekrTripsCard extends HTMLElement {
           this._routes[routeKey(r.trip_report_time, r.trip_id)] = r;
         }
       }
+      for (const t of this._trips) {
+        t.__ztcKwh = tripKwh(t, this._routes[routeKey(tReport(t), tId(t))]);
+      }
     } catch (err) {
       this._els.status.textContent = "Failed to load trips: " + err.message;
       return;
@@ -420,8 +459,12 @@ class ZeekrTripsCard extends HTMLElement {
       tr.addEventListener("click", () => this._selectTrip(tr.dataset.id));
     });
     const cached = Object.keys(this._routes).length;
+    const totalKm = rows.reduce((s, t) => s + (tDist(t) || 0), 0);
+    const totalKwh = rows.reduce((s, t) => s + (tKwh(t) || 0), 0);
     this._els.status.textContent =
       `${rows.length} of ${this._trips.length} trips` +
+      ` · ${Math.round(totalKm).toLocaleString()} km` +
+      ` · ≈${totalKwh.toFixed(1)} kWh used` +
       ` · ${cached} routes cached` +
       (this._vin ? ` · ${this._vin}` : "");
   }
