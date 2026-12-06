@@ -142,7 +142,16 @@ get_routes:
       name: Trip ID
       description: "One trip's route (default: all cached routes)."
       required: false
-      example: 123456
+      example: 3
+      selector:
+        number:
+          mode: box
+          min: 0
+    trip_report_time:
+      name: Trip report time
+      description: "The trip's reportTime. Trip IDs restart each day, so pass this to get exactly the right trip."
+      required: false
+      example: 1700000000000
       selector:
         number:
           mode: box

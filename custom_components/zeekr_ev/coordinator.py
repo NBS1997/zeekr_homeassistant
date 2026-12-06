@@ -91,6 +91,16 @@ def _is_session_bumped(err: BaseException) -> bool:
     return SESSION_BUMPED_CODE in str(err)
 
 
+def route_key(trip_id: object, trip_report_time: object) -> str:
+    """Cache key for one trip's route.
+
+    Zeekr's ``tripId`` is a small per-day counter (1, 2, 3… restarting each
+    day), so it is NOT unique on its own; a trip is identified by the pair
+    (reportTime, tripId) — the same pair the trackpoint endpoint takes.
+    """
+    return f"{trip_report_time}_{trip_id}"
+
+
 def _int_or_zero(value: object) -> int:
     """Coerce an API number (int, float or numeric string) to int, else 0."""
     try:
@@ -392,11 +402,28 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             routes = routes_stored.get("routes")
             last = routes_stored.get("last")
             if isinstance(routes, dict):
-                self._owner_routes = {
-                    vin: by_trip
-                    for vin, by_trip in routes.items()
-                    if isinstance(vin, str) and isinstance(by_trip, dict)
-                }
+                # Re-key from each route's own (report time, trip id): routes
+                # stored before 20261221 were keyed by trip id alone, which
+                # collides across days. Every stored route carries both
+                # fields, so this is lossless.
+                self._owner_routes = {}
+                for vin, by_trip in routes.items():
+                    if not isinstance(vin, str) or not isinstance(by_trip, dict):
+                        continue
+                    rekeyed: dict[str, dict] = {}
+                    for old_key, route in by_trip.items():
+                        if not isinstance(route, dict):
+                            continue
+                        if route.get("trip_id") is not None and (
+                            route.get("trip_report_time") is not None
+                        ):
+                            key = route_key(
+                                route["trip_id"], route["trip_report_time"]
+                            )
+                        else:
+                            key = str(old_key)
+                        rekeyed[key] = route
+                    self._owner_routes[vin] = rekeyed
             if isinstance(last, dict):
                 self._owner_last_trip = {
                     vin: tid
@@ -614,8 +641,8 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         }
 
     def _store_route(self, vin: str, route: dict) -> None:
-        """Cache a route under its trip id and mark it the vehicle's latest."""
-        trip_key = str(route["trip_id"])
+        """Cache a route under (report time, trip id); mark it the latest."""
+        trip_key = route_key(route["trip_id"], route["trip_report_time"])
         self._owner_routes.setdefault(vin, {})[trip_key] = route
         self._owner_last_trip[vin] = trip_key
 
@@ -696,7 +723,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         targets = [
             (t["tripId"], t["reportTime"])
             for t in ordered
-            if refetch or str(t["tripId"]) not in have
+            if refetch or route_key(t["tripId"], t["reportTime"]) not in have
         ]
         if limit is not None:
             targets = targets[:limit]
@@ -731,7 +758,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 if payload is None:
                     failed += 1
                     continue
-                out[str(trip_id)] = payload
+                out[route_key(trip_id, report_time)] = payload
             return out, failed
 
         try:
@@ -767,17 +794,39 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             "last": self._owner_last_trip,
         }
 
-    def cached_route(self, vin: str, trip_id: object) -> dict | None:
-        """A single cached route for a VIN + trip id, if present."""
-        return self._owner_routes.get(vin, {}).get(str(trip_id))
+    def cached_route(
+        self, vin: str, trip_id: object, trip_report_time: object = None
+    ) -> dict | None:
+        """A cached route for a VIN + trip.
+
+        Pass ``trip_report_time`` to get exactly that trip (trip ids repeat
+        across days). Without it, the most recent route with that trip id is
+        returned.
+        """
+        by_key = self._owner_routes.get(vin, {})
+        if trip_report_time is not None:
+            return by_key.get(route_key(trip_id, trip_report_time))
+        matches = [
+            r for r in by_key.values() if str(r.get("trip_id")) == str(trip_id)
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda r: _int_or_zero(r.get("trip_report_time")))
 
     def cached_routes(self, vin: str) -> dict:
-        """All cached routes for a VIN, keyed by trip id (string)."""
+        """All cached routes for a VIN, keyed by route_key(trip, report)."""
         return dict(self._owner_routes.get(vin, {}))
 
     def last_route(self, vin: str) -> dict | None:
         """The most recently pulled route for a VIN, if any."""
-        return self.cached_route(vin, self._owner_last_trip.get(vin))
+        last = self._owner_last_trip.get(vin)
+        if last is None:
+            return None
+        by_key = self._owner_routes.get(vin, {})
+        if last in by_key:
+            return by_key[last]
+        # Pre-20261221 "last" values were a bare trip id.
+        return self.cached_route(vin, last)
 
     def _notify_owner_route(
         self, vin: str, routes: int, points: int | None

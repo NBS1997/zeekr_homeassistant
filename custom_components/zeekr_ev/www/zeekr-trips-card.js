@@ -52,6 +52,9 @@ const tStart = (t) => num(t.startTime);
 const tEnd = (t) => num(t.endTime);
 const tId = (t) => t.tripId ?? t.id ?? t.trip_id;
 const tReport = (t) => t.reportTime ?? t.report_time;
+// Zeekr's tripId restarts at 1 each day, so a trip is (reportTime, tripId).
+// Must match coordinator.route_key() on the backend.
+const routeKey = (reportTime, tripId) => `${reportTime}_${tripId}`;
 const tDur = (t) => {
   const s = tStart(t);
   const e = tEnd(t);
@@ -335,7 +338,9 @@ class ZeekrTripsCard extends HTMLElement {
         : { routes: [] };
       this._routes = {};
       for (const r of (routesResp && routesResp.routes) || []) {
-        if (r && r.trip_id != null) this._routes[String(r.trip_id)] = r;
+        if (r && r.trip_id != null) {
+          this._routes[routeKey(r.trip_report_time, r.trip_id)] = r;
+        }
       }
     } catch (err) {
       this._els.status.textContent = "Failed to load trips: " + err.message;
@@ -395,7 +400,7 @@ class ZeekrTripsCard extends HTMLElement {
     const rows = this._filtered();
     this._els.tbody.innerHTML = rows
       .map((t) => {
-        const id = String(tId(t));
+        const id = routeKey(tReport(t), tId(t));
         const has = this._routes[id];
         const dot = `<span class="ztc-dot" style="background:${
           has ? "var(--success-color,#43a047)" : "var(--divider-color)"
@@ -432,7 +437,7 @@ class ZeekrTripsCard extends HTMLElement {
     }
     if (!route) {
       this._els.status.textContent =
-        `Trip ${id} has no cached route — run "Pull All Routes".`;
+        "This trip has no cached route yet — run \"Pull All Routes\".";
       return;
     }
     const latlngs = (route.points || [])
