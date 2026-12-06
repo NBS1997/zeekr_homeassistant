@@ -15,7 +15,7 @@ This is a custom integration for Zeekr Electric Vehicles for Home Assistant. It 
 - **Locks**: Door and Trunk Lock.
 - **Device Tracker**: Location tracking.
 - **Diagnostics**: Download redacted raw payloads from the integration or device page.
-- **Trips card**: A built-in dashboard card with a map and a searchable, sortable list of every trip; click one to see its route.
+- **Zeekr Trips page**: A sidebar page (also available as a dashboard card) with a map and a searchable, sortable list of every trip; click one to see its route.
 
 ## What this fork adds
 
@@ -61,7 +61,7 @@ The integration logs in once as the owner, fetches the trip log, and keeps it un
 
 > **Note:** Zeekr allows one session per account, so a pull **signs the owner's phone out of the Zeekr app**. A persistent notification reminds you to log back in.
 
-The pull pages through the full history (up to a year), and pulled trips are stored, so they survive a restart without another pull.
+The pull walks back through the full history (up to a year), and pulled trips are stored, so they survive a restart without another pull.
 
 ### Places & dwell time
 
@@ -71,15 +71,15 @@ The **Places** sensor groups where trips end (within ~150 m) and adds up the tim
 
 Trip routes (GPS trackpoints) are owner-only too. **Pull All Routes** fetches the route of every stored trip in **one** owner login (one phone sign-out) and stores them, so you can browse them later with no further pulls. Call `zeekr_ev.pull_owner_routes`, or use the button on the Trips card.
 
-The **Zeekr Trips card** ships with the integration and is registered automatically — there's no file to copy or resource to add. Add it to any dashboard view:
+A **Zeekr Trips** page appears in the sidebar automatically — nothing to install or configure. It shows a map and a table of every stored trip that you can search, filter (minimum distance, date range) and sort. Click a trip to draw its route on the map (green dot = start, red = end); trips with a stored route have a green dot in the table. The map tiles (OpenStreetMap) and the Leaflet map library (unpkg) are loaded from the internet.
+
+The same view is also available as a dashboard card if you'd rather put it on a dashboard: **Add card → search "Zeekr Trips"**, or in YAML:
 
 ```yaml
 type: custom:zeekr-trips-card
 vin: YOUR_VIN        # optional, defaults to the first vehicle
 title: Zeekr Trips   # optional
 ```
-
-It shows a map and a table of every stored trip that you can search, filter (minimum distance, date range) and sort. Click a trip to draw its route on the map; trips with a stored route have a green dot. The map tiles and Leaflet library are loaded from the internet (OpenStreetMap / unpkg).
 
 The **Last Route** sensor holds the most recently pulled route (points and GeoJSON), and **Routes Cached** counts the stored routes.
 
