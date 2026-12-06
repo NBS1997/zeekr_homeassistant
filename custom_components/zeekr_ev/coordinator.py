@@ -6,7 +6,7 @@ import asyncio
 from datetime import timedelta, datetime
 import logging
 from math import isfinite
-from time import monotonic
+from time import monotonic, time
 from typing import TYPE_CHECKING, Optional
 
 from homeassistant.config_entries import ConfigEntry
@@ -29,6 +29,7 @@ from .const import (
     VTM_MIN_DURATION,
 )
 from . import extras
+from .drain import ParkedDrainTracker
 from .request_stats import ZeekrRequestStats
 from .utils import get_api_version
 
@@ -229,6 +230,11 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # login elsewhere (079021) is reclaimed at most once per
         # RECLAIM_COOLDOWN_SECONDS, even across vehicles polled in parallel.
         self._reclaim_lock = asyncio.Lock()
+        # Parked battery drain estimate (see drain.py).
+        self._drain = ParkedDrainTracker()
+        # Last seen *EventId values of remoteControlState, per VIN, so a
+        # changed id can be fired as a zeekr_ev_mode_event.
+        self._mode_event_ids: dict[str, dict[str, str]] = {}
         self._last_reclaim: float = 0.0
         # Last successful payload of each secondary fetch, per VIN, plus the
         # matching consecutive-failure counters. Kept as the raw per-endpoint
@@ -576,8 +582,43 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             vehicle_data["vtmStatus"] = vtm_status
 
         vehicle_data.update(await self._async_slow_extras(vehicle.vin))
+        drain = self._drain.update(vehicle.vin, vehicle_data, time())
+        if drain is not None:
+            vehicle_data["parkedDrain"] = drain
+        self._fire_mode_events(vehicle.vin, remote_state)
 
         return vehicle.vin, vehicle_data
+
+    def _fire_mode_events(self, vin: str, remote_state) -> None:
+        """Fire zeekr_ev_mode_event when a remoteControlState *EventId changes.
+
+        Each mode (sentry, camping, car wash, visitor, panic alarm, parking
+        comfort, ...) carries an ``<x>EventId`` that changes whenever the car
+        reports a new event for it. The first poll only records the ids, so a
+        restart does not replay old events.
+        """
+        if not isinstance(remote_state, dict):
+            return
+        current = {
+            k: str(v) for k, v in remote_state.items()
+            if k.endswith("EventId") and v not in (None, "")
+        }
+        previous = self._mode_event_ids.get(vin)
+        self._mode_event_ids[vin] = {**(previous or {}), **current}
+        if previous is None:
+            return
+        for key, event_id in current.items():
+            if previous.get(key) == event_id:
+                continue
+            self.hass.bus.async_fire(
+                f"{DOMAIN}_mode_event",
+                {
+                    "vin": vin,
+                    "event": key[: -len("EventId")],
+                    "event_id": event_id,
+                    "state": remote_state,
+                },
+            )
 
     async def _async_slow_extras(self, vin: str) -> dict[str, object]:
         """Extra endpoints from extras.EXTRA_FETCHES, each on its own cadence.

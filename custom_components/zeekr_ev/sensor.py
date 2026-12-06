@@ -618,6 +618,23 @@ async def async_setup_entry(
                 )
             )
         entities.append(ZeekrShareExpirySensor(coordinator, vin))
+        entities.append(ZeekrParkedDrainSensor(coordinator, vin))
+        # Cabin air quality level reported by the car (0 = good).
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "interior_pm25_level",
+                "Interior PM2.5 Level",
+                lambda d: _as_number(
+                    (d.get("additionalVehicleStatus") or {})
+                    .get("pollutionStatus", {})
+                    .get("interiorPM25Level")
+                ),
+                None,
+                None,
+            )
+        )
 
         # Power mode code (extras.py, every poll). Code meanings unconfirmed:
         # 0 seen with the car parked and locked.
@@ -1189,3 +1206,38 @@ class ZeekrShareExpirySensor(ZeekrSensor):
         if not info:
             return None
         return {"functions": info.get("functions") or []}
+
+
+class ZeekrParkedDrainSensor(ZeekrSensor):
+    """Battery % lost per day while parked (estimated; see drain.py)."""
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator,
+            vin,
+            "parked_battery_drain",
+            "Parked Battery Drain",
+            lambda d: (d.get("parkedDrain") or {}).get("rate"),
+            "%/d",
+            None,
+            SensorStateClass.MEASUREMENT,
+        )
+        self._attr_icon = "mdi:battery-arrow-down-outline"
+
+    @property
+    def extra_state_attributes(self):
+        """How the estimate was measured."""
+        info = (self.coordinator.data or {}).get(self.vin, {}).get("parkedDrain")
+        if not info:
+            return None
+        from datetime import datetime, timezone
+
+        return {
+            "period": info.get("period"),
+            "parked_since": datetime.fromtimestamp(
+                info["since"], tz=timezone.utc
+            ).isoformat(),
+            "hours": info.get("hours"),
+            "soc_drop": info.get("soc_drop"),
+        }
