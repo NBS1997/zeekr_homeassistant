@@ -288,6 +288,15 @@ def _report(body: dict, resp: Any, dump_raw: bool) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Log in read-only and print the full journey-log response(s)."""
+    # The server's refusal msg can be non-ASCII (CJK); a cp1252 Windows console
+    # would otherwise crash on it. Force UTF-8 output, replacing anything the
+    # terminal still cannot render.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--secrets", help="path to zeekr_secrets.json")
     parser.add_argument("--creds", help="path to a creds JSON file")
