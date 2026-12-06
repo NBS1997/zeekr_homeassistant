@@ -30,7 +30,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .inbox import MESSAGE_FETCH_INTERVAL, fetch_inbox
+from .inbox import MESSAGE_FETCH_INTERVAL
+from .inbox import fetch_inbox  # noqa: F401 - resolved via getattr(extras, ...)
 
 DATA_USAGE_PATH = "ms-mno-service/api/v1.0/app/vehicle/data/usage/info"
 SHARE_ACCEPT_LIST_PATH = (

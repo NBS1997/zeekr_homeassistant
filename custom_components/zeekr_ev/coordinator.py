@@ -315,9 +315,11 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             OWNER_JOURNEY_STORAGE_VERSION,
             f"{DOMAIN}.{entry.entry_id}.owner_journey",
         )
-        # Last owner-pulled route (GPS trackpoints) per VIN, persisted too so a
-        # restart keeps the Last Route sensor populated.
+        # Owner-pulled routes (GPS trackpoints), per VIN then per trip id, plus
+        # the last-pulled trip id per VIN. Persisted so a restart keeps the
+        # cached routes (the whole point of "pull all, review later").
         self._owner_routes: dict[str, dict] = {}
+        self._owner_last_trip: dict[str, str] = {}
         self._owner_routes_store: Store[dict] = Store(
             hass,
             OWNER_ROUTES_STORAGE_VERSION,
@@ -379,11 +381,20 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 }
         routes_stored = await self._owner_routes_store.async_load()
         if isinstance(routes_stored, dict):
-            self._owner_routes = {
-                vin: route
-                for vin, route in routes_stored.items()
-                if isinstance(vin, str) and isinstance(route, dict)
-            }
+            routes = routes_stored.get("routes")
+            last = routes_stored.get("last")
+            if isinstance(routes, dict):
+                self._owner_routes = {
+                    vin: by_trip
+                    for vin, by_trip in routes.items()
+                    if isinstance(vin, str) and isinstance(by_trip, dict)
+                }
+            if isinstance(last, dict):
+                self._owner_last_trip = {
+                    vin: tid
+                    for vin, tid in last.items()
+                    if isinstance(vin, str) and isinstance(tid, str)
+                }
         # get_api_version() inspects installed package metadata on disk
         # (importlib.metadata), which performs blocking I/O. Resolve it once
         # here, off the event loop, and cache the result so entities can read
@@ -562,20 +573,38 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             "pulled_at": self._owner_journey_pulled_at,
         }
 
+    @staticmethod
+    def _route_payload(
+        raw: object, trip_id: int, trip_report_time: int
+    ) -> dict | None:
+        """Build a stored-route dict from a raw trackpoints response, or None."""
+        points = normalize_route(raw)
+        if not points:
+            return None
+        return {
+            "trip_id": trip_id,
+            "trip_report_time": trip_report_time,
+            "points": points,
+            "count": len(points),
+            "pulled_at": datetime.now(timezone.utc).isoformat(),
+            "geojson": to_geojson(points),
+        }
+
+    def _store_route(self, vin: str, route: dict) -> None:
+        """Cache a route under its trip id and mark it the vehicle's latest."""
+        trip_key = str(route["trip_id"])
+        self._owner_routes.setdefault(vin, {})[trip_key] = route
+        self._owner_last_trip[vin] = trip_key
+
     async def async_pull_owner_trackpoints(
         self, vin: str, trip_id: int, trip_report_time: int
     ) -> dict:
-        """Pull a trip's GPS route via the owner account (one-shot, on demand).
+        """Pull one trip's GPS route via the owner account (one-shot).
 
-        The trackpoint endpoint is owner-gated like the journey log, so the
-        shared account HA polls with is refused (079001). This logs in as the
-        owner account — bumping the owner's phone — fetches the trip's
-        trackpoints, normalises them to an ordered lat/lon list, stores it as
-        the vehicle's last route (persisted), and updates the Last Route
-        sensor. The owner session is not retained.
-
-        Returns {vin, trip_id, points, geojson}. Raises HomeAssistantError if
-        owner credentials are missing or the pull fails.
+        Owner-gated like the journey log, so this logs in as the owner account
+        — bumping the owner's phone — fetches the trip's trackpoints, caches the
+        route under its trip id (persisted), and updates the route sensors. The
+        owner session is not retained. Returns {vin, trip_id, points, geojson}.
         """
         client = await self.hass.async_add_executor_job(self._build_owner_client)
 
@@ -598,47 +627,145 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 f"Owner trackpoint pull failed: {err}"
             ) from err
 
-        points = normalize_route(raw)
-        if not points:
+        route = self._route_payload(raw, trip_id, trip_report_time)
+        if route is None:
             raise HomeAssistantError(
                 "No trackpoints returned for the requested trip "
                 f"(VIN {vin}, trip {trip_id})."
             )
-
-        route = {
-            "trip_id": trip_id,
-            "trip_report_time": trip_report_time,
-            "points": points,
-            "count": len(points),
-            "pulled_at": datetime.now(timezone.utc).isoformat(),
-            "geojson": to_geojson(points),
-        }
-        self._owner_routes[vin] = route
+        self._store_route(vin, route)
         self._owner_routes_store.async_delay_save(
             self._owner_routes_snapshot, 1
         )
         self.async_update_listeners()
-        self._notify_owner_route(vin, len(points))
+        self._notify_owner_route(vin, 1, route["count"])
         return {
             "vin": vin,
             "trip_id": trip_id,
-            "points": len(points),
+            "points": route["count"],
             "geojson": route["geojson"],
         }
 
+    async def async_pull_owner_routes(
+        self, vin: str, limit: int | None = None, refetch: bool = False
+    ) -> dict:
+        """Batch-pull routes for the stored trips in ONE owner session.
+
+        Logs in as the owner account once (one phone bump), then fetches
+        trackpoints for each trip in the journey history, caching every route
+        by trip id. Already-cached trips are skipped unless ``refetch``; a
+        ``limit`` caps how many of the most recent uncached trips to fetch.
+        Returns {vin, fetched, failed, cached_total}.
+        """
+        trips = journey_trips(self._owner_journey.get(vin))
+        ordered = sorted(
+            (
+                t
+                for t in trips
+                if isinstance(t, dict)
+                and t.get("tripId") is not None
+                and t.get("reportTime") is not None
+            ),
+            key=lambda t: t.get("startTime") or 0,
+            reverse=True,
+        )
+        have = set(self._owner_routes.get(vin, {}))
+        targets = [
+            (t["tripId"], t["reportTime"])
+            for t in ordered
+            if refetch or str(t["tripId"]) not in have
+        ]
+        if limit is not None:
+            targets = targets[:limit]
+        if not targets:
+            return {
+                "vin": vin,
+                "fetched": 0,
+                "failed": 0,
+                "cached_total": len(have),
+            }
+
+        client = await self.hass.async_add_executor_job(self._build_owner_client)
+
+        def _pull_all() -> tuple[dict, int]:
+            client.login()
+            vehicle = None
+            for veh in client.get_vehicle_list():
+                if veh.vin == vin:
+                    vehicle = veh
+                    break
+            if vehicle is None:
+                return {}, 0
+            out: dict[str, dict] = {}
+            failed = 0
+            for trip_id, report_time in targets:
+                try:
+                    raw = vehicle.get_trip_trackpoints(report_time, trip_id)
+                except Exception:  # noqa: BLE001 - count and keep going
+                    failed += 1
+                    continue
+                payload = self._route_payload(raw, trip_id, report_time)
+                if payload is None:
+                    failed += 1
+                    continue
+                out[str(trip_id)] = payload
+            return out, failed
+
+        try:
+            await self.request_stats.async_inc_request()
+            routes, failed = await self.hass.async_add_executor_job(_pull_all)
+        except HomeAssistantError:
+            raise
+        except Exception as err:  # noqa: BLE001 - surfaced to the user
+            raise HomeAssistantError(
+                f"Owner routes pull failed: {err}"
+            ) from err
+
+        for route in routes.values():
+            self._store_route(vin, route)
+        if routes:
+            self._owner_routes_store.async_delay_save(
+                self._owner_routes_snapshot, 1
+            )
+            self.async_update_listeners()
+        cached_total = len(self._owner_routes.get(vin, {}))
+        self._notify_owner_route(vin, len(routes), None)
+        return {
+            "vin": vin,
+            "fetched": len(routes),
+            "failed": failed,
+            "cached_total": cached_total,
+        }
+
     def _owner_routes_snapshot(self) -> dict:
-        """Serializable snapshot of the last owner routes for persistence."""
-        return dict(self._owner_routes)
+        """Serializable snapshot of cached routes for persistence."""
+        return {
+            "routes": self._owner_routes,
+            "last": self._owner_last_trip,
+        }
 
-    def owner_route(self, vin: str) -> dict | None:
-        """The last owner-pulled route for a VIN, if any."""
-        return self._owner_routes.get(vin)
+    def cached_route(self, vin: str, trip_id: object) -> dict | None:
+        """A single cached route for a VIN + trip id, if present."""
+        return self._owner_routes.get(vin, {}).get(str(trip_id))
 
-    def _notify_owner_route(self, vin: str, count: int) -> None:
+    def cached_routes(self, vin: str) -> dict:
+        """All cached routes for a VIN, keyed by trip id (string)."""
+        return dict(self._owner_routes.get(vin, {}))
+
+    def last_route(self, vin: str) -> dict | None:
+        """The most recently pulled route for a VIN, if any."""
+        return self.cached_route(vin, self._owner_last_trip.get(vin))
+
+    def _notify_owner_route(
+        self, vin: str, routes: int, points: int | None
+    ) -> None:
         """Best-effort reminder after an owner route pull (phone signed out)."""
+        what = f"a {points}-point route" if points is not None else (
+            f"{routes} route(s)"
+        )
         message = (
-            f"Pulled a {count}-point route from the owner account. Your phone "
-            "has been signed out of the Zeekr app — sign back in when needed."
+            f"Pulled {what} from the owner account. Your phone has been "
+            "signed out of the Zeekr app — sign back in when needed."
         )
         try:
             persistent_notification.async_create(
