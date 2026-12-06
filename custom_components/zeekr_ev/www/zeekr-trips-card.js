@@ -205,7 +205,11 @@ class ZeekrTripsCard extends HTMLElement {
     this._renderHead();
 
     try {
-      await loadLeaflet();
+      // Leaflet's stylesheet has to live next to the map: Home Assistant
+      // renders cards and panels inside shadow roots, which a stylesheet in
+      // <head> can't reach (tiles then scatter across the map). Load it here
+      // and only build the map once it has applied.
+      await Promise.all([loadLeaflet(), this._loadScopedLeafletCss(card)]);
       this._initMap();
     } catch (err) {
       this._els.status.textContent = "Map failed to load: " + err.message;
@@ -213,10 +217,42 @@ class ZeekrTripsCard extends HTMLElement {
     await this._loadData();
   }
 
+  _loadScopedLeafletCss(container) {
+    return new Promise((resolve) => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = LEAFLET_CSS;
+      link.onload = () => resolve();
+      link.onerror = () => resolve(); // map still works, just unstyled
+      container.prepend(link);
+      setTimeout(resolve, 5000); // never hang the card on a slow CDN
+    });
+  }
+
+  _homeView() {
+    // Start on the car's last known position; fall back to Melbourne.
+    const vin = (this._vin || "").toLowerCase();
+    const states = (this._hass && this._hass.states) || {};
+    for (const s of Object.values(states)) {
+      const a = s.attributes || {};
+      if (
+        s.entity_id.startsWith("device_tracker.") &&
+        (!vin || s.entity_id.includes(vin)) &&
+        s.entity_id.includes("zeekr") &&
+        Number.isFinite(a.latitude) &&
+        Number.isFinite(a.longitude)
+      ) {
+        return [[a.latitude, a.longitude], 12];
+      }
+    }
+    return [[-37.8, 144.9], 10];
+  }
+
   _initMap() {
     const L = window.L;
     if (!L || this._map) return;
-    this._map = L.map(this._els.map).setView([-37.8, 144.9], 10);
+    const [center, zoom] = this._homeView();
+    this._map = L.map(this._els.map).setView(center, zoom);
     this._map.attributionControl.setPrefix(false);
     // OpenStreetMap's tile policy requires a Referer and visible attribution.
     // Home Assistant pages use `Referrer-Policy: same-origin`, which strips the
@@ -379,7 +415,10 @@ class ZeekrTripsCard extends HTMLElement {
       fillOpacity: 1,
     });
     this._line = L.featureGroup([line, start, end]).addTo(this._map);
-    this._map.fitBounds(line.getBounds(), { padding: [20, 20] });
+    // The layout may have changed since the map was built (panel resize,
+    // sidebar toggle); re-measure so the route and both markers fit.
+    this._map.invalidateSize();
+    this._map.fitBounds(this._line.getBounds(), { padding: [30, 30] });
   }
 
   async _pullAll() {
