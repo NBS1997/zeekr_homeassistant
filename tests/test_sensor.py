@@ -1,14 +1,15 @@
-from custom_components.zeekr_ev.sensor import (
-    ZeekrSensor,
-    ZeekrAPIStatusSensor,
-    ZeekrVehicleStatusSensor,
-    ZeekrEngineStatusSensor,
-    ZeekrChargingTimeFormattedSensor,
-    ZeekrJourneyLogSensor,
-    _latest_journey_trip,
-    _journey_last_duration,
-)
 import json
+
+from custom_components.zeekr_ev.sensor import (
+    ZeekrAPIStatusSensor,
+    ZeekrChargingTimeFormattedSensor,
+    ZeekrEngineStatusSensor,
+    ZeekrJourneyLogSensor,
+    ZeekrSensor,
+    ZeekrVehicleStatusSensor,
+    _journey_last_duration,
+    _latest_journey_trip,
+)
 
 
 class DummyCoordinator:
@@ -496,6 +497,7 @@ async def test_should_create_12v_battery_voltage_sensor_when_status_reports_it(
     monkeypatch,
 ):
     from unittest.mock import MagicMock
+
     from custom_components.zeekr_ev import sensor as sensor_mod
     from custom_components.zeekr_ev.const import DOMAIN
 
@@ -527,6 +529,7 @@ async def test_should_create_12v_battery_voltage_sensor_when_status_reports_it(
 async def _setup_sensors_for(monkeypatch, vehicle_data):
     """Run the sensor platform setup for one vehicle and return its sensors by key."""
     from unittest.mock import MagicMock
+
     from custom_components.zeekr_ev import sensor as sensor_mod
     from custom_components.zeekr_ev.const import DOMAIN
 
@@ -663,6 +666,7 @@ async def test_should_report_none_when_service_trip_speed_and_altitude_fields_ar
 
 async def _setup_gear_sensor(monkeypatch, vehicle_data):
     from unittest.mock import MagicMock
+
     from custom_components.zeekr_ev import sensor as sensor_mod
     from custom_components.zeekr_ev.const import DOMAIN
 

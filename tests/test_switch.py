@@ -1,10 +1,12 @@
-from unittest.mock import MagicMock, AsyncMock, patch
 import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 from homeassistant.exceptions import HomeAssistantError
-from custom_components.zeekr_ev.switch import ZeekrSwitch, async_setup_entry
+
 from custom_components.zeekr_ev.const import DOMAIN
 from custom_components.zeekr_ev.number import CONFIG_NUMBERS
+from custom_components.zeekr_ev.switch import ZeekrSwitch, async_setup_entry
 
 
 class MockVehicle:

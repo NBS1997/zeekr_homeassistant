@@ -27,11 +27,13 @@ library's own network layer, so they look exactly like its other calls.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .inbox import MESSAGE_FETCH_INTERVAL
-from .inbox import fetch_inbox  # noqa: F401 - resolved via getattr(extras, ...)
+from .inbox import (
+    MESSAGE_FETCH_INTERVAL,
+    fetch_inbox,  # noqa: F401 - resolved via getattr(extras, ...)
+)
 
 DATA_USAGE_PATH = "ms-mno-service/api/v1.0/app/vehicle/data/usage/info"
 SHARE_ACCEPT_LIST_PATH = (
@@ -116,7 +118,7 @@ def parse_share_info(resp: Any, vin: str) -> dict | None:
     if isinstance(expire, (int, float)) and expire > 0:
         # Seconds in the observed payload; tolerate ms just in case.
         seconds = expire / 1000 if expire > 10**11 else expire
-        expires_at = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        expires_at = datetime.fromtimestamp(seconds, tz=UTC)
     return {
         "expiresAt": expires_at,
         "functions": list(record.get("function") or []),

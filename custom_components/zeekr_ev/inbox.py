@@ -16,7 +16,7 @@ medium cadence, not every status poll.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -52,7 +52,7 @@ def _app_get(client: Any, path: str) -> Any:
 
 def _to_dt(ms: Any) -> datetime | None:
     try:
-        return datetime.fromtimestamp(float(ms) / 1000, tz=timezone.utc)
+        return datetime.fromtimestamp(float(ms) / 1000, tz=UTC)
     except (TypeError, ValueError):
         return None
 

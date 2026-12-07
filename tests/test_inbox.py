@@ -1,12 +1,11 @@
 """Tests for the message inbox: parsing, code extraction, events, sensors."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from custom_components.zeekr_ev import extras
-from custom_components.zeekr_ev import inbox
+from custom_components.zeekr_ev import extras, inbox
 
 from .test_coordinator import _coordinator_with_vehicle, _vehicle_with_journey_log
 from .test_sensor import _setup_sensors_for
@@ -17,9 +16,10 @@ VIN = "TESTVIN0000001234"
 def _redirect(code="RVS", title_code="CHARGE_START_CONTENT"):
     return (
         "zeekr-overseas://route/openNative?isNeedLogin=true&path=/me/InboxMessageDetail"
-        '&data={"vin":"%s","titleCode":"%s","code":"%s","descriptionCode":"%s",'
+        f'&data={{"vin":"{VIN}","titleCode":"{title_code}","code":"{code}",'
+        f'"descriptionCode":"{title_code}",'
         '"operationResult":"0","feature":{"area":"SEA","sessionId":"123"}}'
-        "&title=Charging&content=Charging+started." % (VIN, title_code, code, title_code)
+        "&title=Charging&content=Charging+started."
     )
 
 
@@ -78,7 +78,7 @@ def test_parse_inbox_categories_and_codes():
     assert out["latest"]["content"] == "Charging started."
     assert out["latest"]["code"] == "RVS"
     assert out["latest"]["titleCode"] == "CHARGE_START_CONTENT"
-    assert out["latest"]["time"] == datetime.fromtimestamp(1796528135434 / 1000, tz=timezone.utc)
+    assert out["latest"]["time"] == datetime.fromtimestamp(1796528135434 / 1000, tz=UTC)
     assert len(out["messages"]) == 2
     assert out["messages"][0]["code"] == "RVS"
     assert out["messages"][0]["subtype"] == "NOTICE"
@@ -137,7 +137,7 @@ async def test_message_events_fire_only_for_new_ids():
     coordinator.hass.bus.async_fire = lambda n, d: fired.append((n, d))
     msgs = {"messages": [
         {"id": 100, "title": "A", "detail": "a", "code": "RVS", "titleCode": "X",
-         "time": datetime(2026, 12, 6, tzinfo=timezone.utc)},
+         "time": datetime(2026, 12, 6, tzinfo=UTC)},
         {"id": 101, "title": "B", "detail": "b", "code": "RSM", "titleCode": "Y", "time": None},
     ]}
     coordinator._fire_message_events(VIN, msgs)  # first poll: record only
@@ -166,7 +166,7 @@ async def test_message_events_ignore_empty_and_non_dict():
 async def test_inbox_merged_via_extra_fetches():
     assert any(name == "messageInbox" and fn == "fetch_inbox"
                for name, fn, _ in extras.EXTRA_FETCHES)
-    assert getattr(extras, "fetch_inbox") is inbox.fetch_inbox
+    assert extras.fetch_inbox is inbox.fetch_inbox
 
 
 # --- sensors ---------------------------------------------------------------
@@ -177,7 +177,7 @@ async def test_inbox_sensors(monkeypatch):
         "messageInbox": {
             "vehicleUnread": 182, "zeekrUnread": 3,
             "latest": {"title": "Charging status reminder", "content": "Charging started.",
-                       "time": datetime(2026, 12, 6, 8, 45, tzinfo=timezone.utc),
+                       "time": datetime(2026, 12, 6, 8, 45, tzinfo=UTC),
                        "code": "RVS", "titleCode": "CHARGE_START_CONTENT"},
         },
     })

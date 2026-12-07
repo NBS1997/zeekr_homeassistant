@@ -1,7 +1,9 @@
-from unittest.mock import MagicMock, AsyncMock
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from homeassistant.components.climate import ClimateEntityFeature, HVACMode
 from homeassistant.exceptions import HomeAssistantError
+
 from custom_components.zeekr_ev.climate import (
     ZeekrClimate,
     ZeekrRefrigerationBoxClimate,

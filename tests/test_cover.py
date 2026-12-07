@@ -1,8 +1,16 @@
-from unittest.mock import MagicMock, AsyncMock
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from homeassistant.components.cover import CoverDeviceClass, CoverEntityFeature
-from custom_components.zeekr_ev.cover import ZeekrFrontHood, ZeekrSunshade, ZeekrWindows, ZeekrWindow, async_setup_entry
+
 from custom_components.zeekr_ev.const import DOMAIN
+from custom_components.zeekr_ev.cover import (
+    ZeekrFrontHood,
+    ZeekrSunshade,
+    ZeekrWindow,
+    ZeekrWindows,
+    async_setup_entry,
+)
 
 
 class MockVehicle:

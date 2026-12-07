@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from math import isfinite
 from typing import Any
 
@@ -28,12 +28,12 @@ from .const import (
     VTM_HEAT_MIN_TEMP,
 )
 from .coordinator import ZeekrCoordinator
-from .remote import async_remote_control
-from .optimistic import PendingCommand, schedule_confirmation_refreshes
 from .entity import (
-    setup_refrigeration_box_discovery,
     ZeekrRefrigerationBoxEntity,
+    setup_refrigeration_box_discovery,
 )
+from .optimistic import PendingCommand, schedule_confirmation_refreshes
+from .remote import async_remote_control
 
 
 async def async_setup_entry(
@@ -68,7 +68,7 @@ class ZeekrClimate(CoordinatorEntity[ZeekrCoordinator], ClimateEntity):
         | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
     )
-    _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT_COOL]
+    _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT_COOL]  # noqa: RUF012 - HA _attr_ list
 
     def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
         """Initialize the climate entity."""
@@ -232,7 +232,7 @@ class ZeekrClimate(CoordinatorEntity[ZeekrCoordinator], ClimateEntity):
             )
             if val is not None:
                 # Convert milliseconds to datetime
-                dt = datetime.fromtimestamp(int(val) / 1000, tz=timezone.utc)
+                dt = datetime.fromtimestamp(int(val) / 1000, tz=UTC)
                 attrs["last_updated"] = dt.isoformat()
         except (ValueError, TypeError, AttributeError):
             pass
@@ -263,7 +263,7 @@ class ZeekrRefrigerationBoxClimate(
         | ClimateEntityFeature.TURN_OFF
         | ClimateEntityFeature.TURN_ON
     )
-    _attr_hvac_modes = [HVACMode.OFF, HVACMode.COOL, HVACMode.HEAT]
+    _attr_hvac_modes = [HVACMode.OFF, HVACMode.COOL, HVACMode.HEAT]  # noqa: RUF012 - HA _attr_ list
 
     def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
         """Initialise the refrigeration-box climate entity."""

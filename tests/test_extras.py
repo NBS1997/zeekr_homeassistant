@@ -1,6 +1,6 @@
 """Tests for the data-usage / share-info extras: parsing, polling cadence, sensors."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -82,7 +82,7 @@ def test_parse_data_usage_rejects_failures_and_blanks(resp):
 
 def test_parse_share_info_keeps_expiry_and_functions_only():
     out = parse_share_info(_share_resp(), "VIN1")
-    assert out["expiresAt"] == datetime.fromtimestamp(1796552208, tz=timezone.utc)
+    assert out["expiresAt"] == datetime.fromtimestamp(1796552208, tz=UTC)
     assert out["functions"] == ["remote-control", "view-vehicle-location"]
     # No personal data may leak into HA state.
     flat = repr(out)
@@ -179,7 +179,7 @@ async def test_data_plan_and_share_sensors(monkeypatch):
     from homeassistant.components.sensor import SensorDeviceClass
     from homeassistant.const import EntityCategory
 
-    expires = datetime(2026, 12, 6, 10, 16, 48, tzinfo=timezone.utc)
+    expires = datetime(2026, 12, 6, 10, 16, 48, tzinfo=UTC)
     sensors = await _setup_sensors_for(
         monkeypatch,
         {

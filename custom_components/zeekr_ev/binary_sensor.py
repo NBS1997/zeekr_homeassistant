@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD
+from .const import CONF_DRIVE_SIDE, DOMAIN, DRIVE_SIDE_LHD
 from .coordinator import ZeekrCoordinator
 
 

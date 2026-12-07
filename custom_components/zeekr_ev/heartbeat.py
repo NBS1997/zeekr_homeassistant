@@ -17,6 +17,7 @@ command that follows.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
@@ -85,10 +86,8 @@ def send_heartbeat(client: Any, vin: str | None = None) -> dict[str, Any]:
         if code == HEARTBEAT_OK:
             if working != index:
                 _LOGGER.debug("Zeekr app/hb accepted with variant %s", name)
-            try:
+            with contextlib.suppress(AttributeError, TypeError):
                 setattr(client, _WORKING_ATTR, index)
-            except Exception:  # noqa: BLE001
-                pass
             return {"ok": True, "code": code, "variant": name}
         _LOGGER.debug(
             "Zeekr app/hb (%s) answered code=%s msg=%s",
@@ -99,8 +98,6 @@ def send_heartbeat(client: Any, vin: str | None = None) -> dict[str, Any]:
 
     # The remembered variant stopped working (or none ever did): try them all
     # again next time.
-    try:
+    with contextlib.suppress(AttributeError, TypeError):
         setattr(client, _WORKING_ATTR, None)
-    except Exception:  # noqa: BLE001
-        pass
     return {"ok": False, "code": code, "variant": None}

@@ -11,7 +11,7 @@ Ported from stormshaker/zeekr_homeassistant (branch ``command-result``).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 EVENT_COMMAND_RESULT = "zeekr_ev_command_result"
@@ -31,7 +31,7 @@ def soc_time(text: object) -> float | None:
     try:
         return (
             datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
-            .replace(tzinfo=timezone.utc)
+            .replace(tzinfo=UTC)
             .timestamp()
         )
     except ValueError:

@@ -1,10 +1,12 @@
-from types import SimpleNamespace
-from unittest.mock import MagicMock, AsyncMock, patch
-import pytest
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 from homeassistant.exceptions import HomeAssistantError
-from custom_components.zeekr_ev.coordinator import ZeekrCoordinator
+
 from custom_components.zeekr_ev.const import DOMAIN
+from custom_components.zeekr_ev.coordinator import ZeekrCoordinator
 
 
 class MockVehicle:
@@ -401,7 +403,7 @@ def _vehicle_with_journey_log(vin="VIN1"):
     the coordinator and leak the previous poll's keys into the next one.
     """
     vehicle = MockVehicle(vin)
-    vehicle.get_status.side_effect = lambda: {}
+    vehicle.get_status.side_effect = dict
     vehicle.get_remote_control_state.return_value = {"remote": "ok"}
     vehicle.get_charging_status.return_value = {"status": "ok"}
     vehicle.get_charging_limit.return_value = {"soc": "800"}

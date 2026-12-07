@@ -1,10 +1,10 @@
 """Tests for charging-limit confirmation."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from custom_components.zeekr_ev.command_result import check_charging_limit, soc_time
 
-SENT = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc).timestamp()
+SENT = datetime(2026, 12, 6, 10, 0, 0, tzinfo=UTC).timestamp()
 
 
 def test_soc_time_parses_utc():

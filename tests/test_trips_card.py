@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("homeassistant.components.frontend")
 pytest.importorskip("homeassistant.components.panel_custom")
 
-from custom_components.zeekr_ev import (  # noqa: E402
+from custom_components.zeekr_ev import (
     DOMAIN,
     TRIPS_CARD_FILENAME,
     TRIPS_PANEL_URL_PATH,

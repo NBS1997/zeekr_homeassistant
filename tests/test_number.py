@@ -1,13 +1,16 @@
 import asyncio
+from datetime import UTC
 from math import nan
 from types import SimpleNamespace
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 from homeassistant.const import Platform
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import restore_state
 from homeassistant.helpers.update_coordinator import BaseCoordinatorEntity
+
 from custom_components.zeekr_ev.climate import ZeekrRefrigerationBoxClimate
 from custom_components.zeekr_ev.const import DOMAIN
 from custom_components.zeekr_ev.coordinator import _apply_vtm_pending
@@ -170,11 +173,11 @@ async def test_charging_limit_write_reconciles_after_delay():
 @pytest.mark.asyncio
 async def test_charging_limit_confirmed_by_car_updates_and_fires_event():
     """A fresh getLatestSoc matching the command confirms it; no refresh needed."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     vin = "VIN1"
     vehicle = MockVehicle(vin)
-    soc_time = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime(
+    soc_time = (datetime.now(UTC) + timedelta(seconds=5)).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
     vehicle.get_charging_limit.return_value = {"soc": "850", "socTime": soc_time}

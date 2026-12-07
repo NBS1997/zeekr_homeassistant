@@ -24,12 +24,12 @@ from homeassistant.util import dt as dt_util
 from . import command_result
 from .const import DOMAIN, VTM_MAX_DURATION, VTM_MIN_DURATION
 from .coordinator import ZeekrCoordinator
-from .remote import async_remote_control
 from .entity import (
-    setup_refrigeration_box_discovery,
     ZeekrEntity,
     ZeekrRefrigerationBoxEntity,
+    setup_refrigeration_box_discovery,
 )
+from .remote import async_remote_control
 
 _LOGGER = logging.getLogger(__name__)
 

@@ -2,13 +2,17 @@
 
 import asyncio
 import json
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.zeekr_ev.switch import ZeekrACVentSwitch, ZeekrACVentControl, async_setup_entry
 from custom_components.zeekr_ev.const import DOMAIN
+from custom_components.zeekr_ev.switch import (
+    ZeekrACVentControl,
+    ZeekrACVentSwitch,
+    async_setup_entry,
+)
 
 
 class MockVehicle:
@@ -220,9 +224,11 @@ async def test_failed_refresh_discards_estimate():
     notify = MagicMock()
     control = ZeekrACVentControl(coordinator, "VIN1", notify)
     control.optimistic_state = True
-    with patch("custom_components.zeekr_ev.switch.asyncio.sleep", new=AsyncMock()):
-        with pytest.raises(RuntimeError, match="refresh failed"):
-            await control._async_refresh_after_command(True)
+    with (
+        patch("custom_components.zeekr_ev.switch.asyncio.sleep", new=AsyncMock()),
+        pytest.raises(RuntimeError, match="refresh failed"),
+    ):
+        await control._async_refresh_after_command(True)
     assert control.optimistic_state is None
     notify.assert_called_once()
 

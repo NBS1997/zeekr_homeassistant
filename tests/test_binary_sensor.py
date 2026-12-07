@@ -8,7 +8,6 @@ from custom_components.zeekr_ev.binary_sensor import (
 )
 from custom_components.zeekr_ev.const import DOMAIN
 
-
 INVALID_BLOWER_STATES: tuple[object, ...] = (
     None, "", "2", "true", True, False, 1, 0, [], {}
 )

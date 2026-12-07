@@ -18,8 +18,8 @@ from .binary_sensor import _ac_vent_running
 from .const import DOMAIN
 from .coordinator import ZeekrCoordinator
 from .entity import ZeekrEntity
-from .remote import async_remote_control
 from .optimistic import PendingCommand, schedule_confirmation_refreshes
+from .remote import async_remote_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -246,9 +246,8 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
                         if charger_state is not None and str(charger_state) in ("1", "2"):
                             charging_confirmed = True
                             break
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001 - keep polling until timeout
                         _LOGGER.info("Error while polling for charging status confirmation: %s", e)
-                        pass
                 if charging_confirmed:
                     # Car-confirmed charging — the loop waited for the backend, so refresh
                     # the real state directly instead of an optimistic write (PR #122 review).
@@ -361,9 +360,8 @@ class ZeekrSwitch(CoordinatorEntity[ZeekrCoordinator], SwitchEntity):
                         if charger_state is not None and str(charger_state) in ("25", "26"):
                             stop_confirmed = True
                             break
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001 - keep polling until timeout
                         _LOGGER.info("Error while polling for charging stop confirmation: %s", e)
-                        pass
                 if stop_confirmed:
                     # Car-confirmed stop — the loop waited for the backend, so refresh the
                     # real state directly (no off->on revert risk) instead of an optimistic

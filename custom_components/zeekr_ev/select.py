@@ -172,27 +172,26 @@ class ZeekrSeatSelect(CoordinatorEntity[ZeekrCoordinator], SelectEntity):
                     except (ValueError, TypeError):
                         level = 0
 
-        elif self.mode == "vent":
+        elif self.mode == "vent" and len(self.status_keys) >= 2:
             # For vent, status key 0 is On/Off (2=Off, 1=On), status key 1 is Detail/Level
             # Keys: [status_sts, status_detail]
-            if len(self.status_keys) >= 2:
-                sts_val = climate_status.get(self.status_keys[0])
-                detail_val = climate_status.get(self.status_keys[1])
+            sts_val = climate_status.get(self.status_keys[0])
+            detail_val = climate_status.get(self.status_keys[1])
 
-                try:
-                    sts = int(sts_val) if sts_val is not None else 2
-                    detail = int(detail_val) if detail_val is not None else 0
+            try:
+                sts = int(sts_val) if sts_val is not None else 2
+                detail = int(detail_val) if detail_val is not None else 0
 
-                    if sts == 2:  # Off
-                        level = 0
-                    elif sts == 1:  # On
-                        level = detail
-                        if level == 0:
-                            # Fallback if on but level reported as 0, shouldn't happen based on user logs
-                            # User logs: "passVentSts": 1, "passVentDetail": 2 (Level 2)
-                            pass
-                except (ValueError, TypeError):
+                if sts == 2:  # Off
                     level = 0
+                elif sts == 1:  # On
+                    level = detail
+                    if level == 0:
+                        # Fallback if on but level reported as 0, shouldn't happen based on user logs
+                        # User logs: "passVentSts": 1, "passVentDetail": 2 (Level 2)
+                        pass
+            except (ValueError, TypeError):
+                level = 0
 
         # Ensure level is within 0-3
         if level not in LEVEL_TO_OPTION:
@@ -266,17 +265,16 @@ class ZeekrSeatSelect(CoordinatorEntity[ZeekrCoordinator], SelectEntity):
             if self.status_keys:
                 climate_status[self.status_keys[0]] = level
 
-        elif self.mode == "vent":
-            if len(self.status_keys) >= 2:
-                sts_key = self.status_keys[0]
-                detail_key = self.status_keys[1]
+        elif self.mode == "vent" and len(self.status_keys) >= 2:
+            sts_key = self.status_keys[0]
+            detail_key = self.status_keys[1]
 
-                if level == 0:
-                    climate_status[sts_key] = 2  # Off
-                    climate_status[detail_key] = 0  # Detail 0 (maybe?)
-                else:
-                    climate_status[sts_key] = 1  # On
-                    climate_status[detail_key] = level
+            if level == 0:
+                climate_status[sts_key] = 2  # Off
+                climate_status[detail_key] = 0  # Detail 0 (maybe?)
+            else:
+                climate_status[sts_key] = 1  # On
+                climate_status[detail_key] = level
 
     @property
     def device_info(self):

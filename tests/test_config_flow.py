@@ -1,16 +1,21 @@
 import pytest
-import custom_components.zeekr_ev.config_flow as config_flow
-from custom_components.zeekr_ev.utils import validate_input
+
+from custom_components.zeekr_ev import config_flow
 from custom_components.zeekr_ev.const import (
-    CONF_POLLING_INTERVAL,
-    DEFAULT_POLLING_INTERVAL,
     CONF_HMAC_ACCESS_KEY,
     CONF_HMAC_SECRET_KEY,
     CONF_PASSWORD_PUBLIC_KEY,
+    CONF_POLLING_INTERVAL,
     CONF_PROD_SECRET,
-    CONF_VIN_KEY,
     CONF_VIN_IV,
+    CONF_VIN_KEY,
+    DEFAULT_POLLING_INTERVAL,
 )
+from custom_components.zeekr_ev.utils import validate_input
+
+
+class _LoginError(Exception):
+    """Stand-in for a login failure from the API client."""
 
 
 class FakeClient:
@@ -19,7 +24,7 @@ class FakeClient:
 
     def login(self):
         if not self.succeed:
-            raise Exception("bad creds")
+            raise _LoginError("bad creds")
 
 
 @pytest.mark.asyncio

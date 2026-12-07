@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from homeassistant.components.datetime import DateTimeEntity
 from homeassistant.config_entries import ConfigEntry
@@ -58,7 +58,7 @@ class ZeekrDepartureTime(ZeekrEntity, DateTimeEntity, RestoreEntity):
             scheduled_time = travel_plan.get("scheduledTime")
             if scheduled_time:
                 epoch_ms = int(scheduled_time)
-                return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc)
+                return datetime.fromtimestamp(epoch_ms / 1000, tz=UTC)
         except (ValueError, TypeError, AttributeError):
             pass
         return self._fallback_value

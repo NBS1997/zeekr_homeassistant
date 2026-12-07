@@ -451,11 +451,9 @@ class ZeekrWindow(CoordinatorEntity, CoverEntity):
 
     async def async_open_cover(self, **kwargs: Any) -> None:
         """Open the cover (Not supported)."""
-        pass
 
     async def async_close_cover(self, **kwargs: Any) -> None:
         """Close cover (Not supported)."""
-        pass
 
     @property
     def device_info(self):

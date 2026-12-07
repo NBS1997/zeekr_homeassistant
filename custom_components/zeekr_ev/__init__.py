@@ -4,29 +4,33 @@ For more details about this integration, please refer to
 https://github.com/Fryyyyy/zeekr_homeassistant
 """
 
-import logging
 import importlib
+import logging
 
+import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
-import homeassistant.helpers.config_validation as cv
 
 from .const import (
+    CONF_COUNTRY_CODE,
     CONF_HMAC_ACCESS_KEY,
     CONF_HMAC_SECRET_KEY,
     CONF_PASSWORD,
     CONF_PASSWORD_PUBLIC_KEY,
     CONF_PROD_SECRET,
+    CONF_USE_LOCAL_API,
     CONF_USERNAME,
     CONF_VIN_IV,
     CONF_VIN_KEY,
-    CONF_COUNTRY_CODE,
-    CONF_USE_LOCAL_API,
     DOMAIN,
     PLATFORMS,
     STARTUP_MESSAGE,
@@ -595,7 +599,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Unregister services if no more entries
     remaining_entries = [
-        k for k in hass.data.get(DOMAIN, {}).keys() if not k.startswith("_")
+        k for k in hass.data.get(DOMAIN, {}) if not k.startswith("_")
     ]
     if not remaining_entries:
         hass.services.async_remove(DOMAIN, SERVICE_GET_TRIP_TRACKPOINTS)

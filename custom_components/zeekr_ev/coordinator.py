@@ -3,42 +3,41 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta, datetime, timezone
 import logging
+from datetime import UTC, datetime, timedelta
 from math import isfinite
 from time import monotonic, time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-
+from homeassistant.helpers import event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-import homeassistant.helpers.event as event
 
-
+from . import extras
 from .const import (
+    CONF_COMMAND_HEARTBEAT,
     CONF_COUNTRY_CODE,
+    CONF_DRIVING_POLLING_INTERVAL,
     CONF_HMAC_ACCESS_KEY,
     CONF_HMAC_SECRET_KEY,
     CONF_OWNER_PASSWORD,
     CONF_OWNER_USERNAME,
     CONF_PASSWORD_PUBLIC_KEY,
-    CONF_COMMAND_HEARTBEAT,
-    CONF_DRIVING_POLLING_INTERVAL,
     CONF_POLLING_INTERVAL,
+    CONF_PROD_SECRET,
     CONF_SLEEP_FULL_REFRESH_INTERVAL,
     CONF_SMART_POLLING,
-    DEFAULT_COMMAND_HEARTBEAT,
-    DEFAULT_DRIVING_POLLING_INTERVAL,
-    DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
-    DEFAULT_SMART_POLLING,
-    CONF_PROD_SECRET,
     CONF_VIN_IV,
     CONF_VIN_KEY,
+    DEFAULT_COMMAND_HEARTBEAT,
+    DEFAULT_DRIVING_POLLING_INTERVAL,
     DEFAULT_POLLING_INTERVAL,
+    DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
+    DEFAULT_SMART_POLLING,
     DOMAIN,
     VTM_COOL_MAX_TEMP,
     VTM_COOL_MIN_TEMP,
@@ -47,9 +46,8 @@ from .const import (
     VTM_MAX_DURATION,
     VTM_MIN_DURATION,
 )
-from . import extras
-from .polling import PollPlanner, driving_interval_from_seconds
 from .drain import ParkedDrainTracker
+from .polling import PollPlanner, driving_interval_from_seconds
 from .request_stats import ZeekrRequestStats
 from .routes import normalize_route, to_geojson
 from .utils import get_api_version
@@ -283,12 +281,12 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # read by climate, select and switch when sending a command
         self.operation_durations: dict[str, dict[str, int]] = {}
         self.request_stats = ZeekrRequestStats(hass)
-        self.latest_poll_time: Optional[str] = None  # Track latest poll time
+        self.latest_poll_time: str | None = None  # Track latest poll time
         # Cached zeekr_ev_api version string, populated by async_init_stats().
         # get_api_version() reads package metadata from disk, which is a
         # blocking operation, so it must never be called directly from a
         # synchronous property (e.g. device_info) inside the event loop.
-        self.api_version: Optional[str] = None
+        self.api_version: str | None = None
         # Count of consecutive failed status polls per VIN, so carry-forward of
         # stale data is bounded (see MAX_STALE_UPDATES).
         self._stale_count: dict[str, int] = {}
@@ -649,7 +647,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             results = await self.hass.async_add_executor_job(_pull)
         except HomeAssistantError:
             raise
-        except Exception as err:  # noqa: BLE001 - surfaced to the user as HA error
+        except Exception as err:
             raise HomeAssistantError(
                 f"Owner journey pull failed: {err}"
             ) from err
@@ -659,7 +657,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 "Owner account returned no matching vehicle for the journey pull."
             )
 
-        pulled_at = datetime.now(timezone.utc).isoformat()
+        pulled_at = datetime.now(UTC).isoformat()
         summary: dict[str, int] = {}
         changed = False
         for pulled_vin, journey in results.items():
@@ -707,7 +705,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             "trip_report_time": trip_report_time,
             "points": points,
             "count": len(points),
-            "pulled_at": datetime.now(timezone.utc).isoformat(),
+            "pulled_at": datetime.now(UTC).isoformat(),
             "geojson": to_geojson(points),
         }
 
@@ -743,7 +741,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             raw = await self.hass.async_add_executor_job(_pull)
         except HomeAssistantError:
             raise
-        except Exception as err:  # noqa: BLE001 - surfaced to the user
+        except Exception as err:
             raise HomeAssistantError(
                 f"Owner trackpoint pull failed: {err}"
             ) from err
@@ -837,7 +835,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             routes, failed = await self.hass.async_add_executor_job(_pull_all)
         except HomeAssistantError:
             raise
-        except Exception as err:  # noqa: BLE001 - surfaced to the user
+        except Exception as err:
             raise HomeAssistantError(
                 f"Owner routes pull failed: {err}"
             ) from err
@@ -996,7 +994,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         """Fetch data for a single vehicle."""
         try:
             vehicle_data = await self._fetch_primary_status(vehicle)
-        except Exception as charge_err:
+        except Exception as charge_err:  # noqa: BLE001 - any fetch failure carries data forward
             # Carry forward the last-known data instead of dropping the vehicle.
             # A failed primary-status fetch (cloud briefly unreachable, or the
             # car asleep) would otherwise flip every entity to "unknown" until
@@ -1054,7 +1052,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return await self.hass.async_add_executor_job(
                     vehicle.get_remote_control_state
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - optional fetch, degrade to None
                 _LOGGER.debug("Error fetching remote control status for %s: %s", vehicle.vin, e)
                 return None
 
@@ -1064,7 +1062,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return await self.hass.async_add_executor_job(
                     vehicle.get_charging_status
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - optional fetch, degrade to None
                 _LOGGER.debug("Error fetching charging status for %s: %s", vehicle.vin, e)
                 return None
 
@@ -1074,7 +1072,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return await self.hass.async_add_executor_job(
                     vehicle.get_charging_limit
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - optional fetch, degrade to None
                 _LOGGER.debug("Error fetching charging limit for %s: %s", vehicle.vin, e)
                 return None
 
@@ -1084,7 +1082,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return await self.hass.async_add_executor_job(
                     vehicle.get_charge_plan
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - optional fetch, degrade to None
                 _LOGGER.debug("Error fetching charge plan for %s: %s", vehicle.vin, e)
                 return None
 
@@ -1094,7 +1092,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return await self.hass.async_add_executor_job(
                     vehicle.get_travel_plan
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - optional fetch, degrade to None
                 _LOGGER.debug("Error fetching travel plan for %s: %s", vehicle.vin, e)
                 return None
 
@@ -1106,7 +1104,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return await self.hass.async_add_executor_job(
                     lambda: vehicle.get_journey_log(page_size=50)
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - optional fetch, degrade to None
                 _LOGGER.debug("Error fetching journey log for %s: %s", vehicle.vin, e)
                 return None
 
@@ -1121,7 +1119,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 value = await self.hass.async_add_executor_job(
                     vehicle.get_vtm_status
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - optional fetch, degrade to None
                 self._vtm_unusable_count.pop(vehicle.vin, None)
                 _LOGGER.debug("Error fetching VTM status for %s: %s", vehicle.vin, e)
                 return None
@@ -1276,7 +1274,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
 
     def record_heartbeat(self, result: dict) -> None:
         """Keep the last app/hb outcome (shown in diagnostics)."""
-        self.last_heartbeat = {**result, "at": datetime.now(timezone.utc).isoformat()}
+        self.last_heartbeat = {**result, "at": datetime.now(UTC).isoformat()}
 
     def _apply_polling_interval(self, data: dict[str, dict]) -> None:
         """Switch between the driving and normal interval for the next poll.

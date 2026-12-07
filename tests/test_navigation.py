@@ -77,7 +77,12 @@ async def test_async_send_to_car_success():
 async def test_async_send_to_car_failure_raises():
     vehicle = _vehicle_with_journey_log(VIN)
     coordinator = _coordinator_with_vehicle(vehicle)
-    with patch.object(navigation, "send_to_car",
-                      MagicMock(return_value={"code": "079001", "msg": "denied"})):
-        with pytest.raises(HomeAssistantError):
-            await coordinator.async_send_to_car(VIN, 1.0, 2.0)
+    with (
+        patch.object(
+            navigation,
+            "send_to_car",
+            MagicMock(return_value={"code": "079001", "msg": "denied"}),
+        ),
+        pytest.raises(HomeAssistantError),
+    ):
+        await coordinator.async_send_to_car(VIN, 1.0, 2.0)

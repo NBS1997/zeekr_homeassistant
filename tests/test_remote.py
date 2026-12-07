@@ -45,28 +45,32 @@ async def test_rejected_command_logs_and_raises_with_zeekr_reason(hass, caplog):
     vehicle = _vehicle(
         False, {"success": False, "code": "079021", "msg": "Vehicle is offline"}
     )
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(
             HomeAssistantError,
             match=r"Zeekr did not accept flash blinkers \(Vehicle is offline, code 079021\)",
-        ):
-            await async_remote_control(
-                hass, _coordinator(), vehicle, "start", "RHL", SETTING,
-                action="flash blinkers",
-                failure_message="Zeekr did not accept flash blinkers",
-            )
+        ),
+    ):
+        await async_remote_control(
+            hass, _coordinator(), vehicle, "start", "RHL", SETTING,
+            action="flash blinkers",
+            failure_message="Zeekr did not accept flash blinkers",
+        )
     assert "Zeekr rejected flash blinkers for VIN1 (service RHL, command start)" in caplog.text
     assert "Vehicle is offline, code 079021" in caplog.text
 
 
 async def test_rejected_command_without_response_says_no_reason(hass, caplog):
     vehicle = _vehicle(False, None)
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(HomeAssistantError, match=r"^Failed$"):
-            await async_remote_control(
-                hass, _coordinator(), vehicle, "start", "RWS", SETTING,
-                action="ventilate windows", failure_message="Failed",
-            )
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(HomeAssistantError, match=r"^Failed$"),
+    ):
+        await async_remote_control(
+            hass, _coordinator(), vehicle, "start", "RWS", SETTING,
+            action="ventilate windows", failure_message="Failed",
+        )
     assert "no reason returned" in caplog.text
 
 
@@ -84,12 +88,14 @@ async def test_rejected_command_without_failure_message_returns_false(hass, capl
 
 async def test_command_exception_is_logged_and_reraised(hass, caplog):
     vehicle = _vehicle(RuntimeError("network down"))
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(RuntimeError, match="network down"):
-            await async_remote_control(
-                hass, _coordinator(), vehicle, "start", "RHL", SETTING,
-                action="flash blinkers", failure_message="Failed",
-            )
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(RuntimeError, match="network down"),
+    ):
+        await async_remote_control(
+            hass, _coordinator(), vehicle, "start", "RHL", SETTING,
+            action="flash blinkers", failure_message="Failed",
+        )
     assert "Zeekr command failed: flash blinkers for VIN1" in caplog.text
 
 
