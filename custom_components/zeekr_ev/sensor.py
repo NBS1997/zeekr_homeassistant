@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import math
+from typing import ClassVar
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -14,6 +16,7 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     PERCENTAGE,
+    EntityCategory,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfInformation,
@@ -24,13 +27,12 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
-from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
+from .const import CONF_DRIVE_SIDE, DOMAIN, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
 from .coordinator import ZeekrCoordinator, journey_trips
 from .places import compute_places
 from .routes import DEFAULT_MAX_ROUTE_POINTS, downsample, to_geojson
@@ -82,7 +84,7 @@ def _as_number(value) -> int | float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if number != number or number in (float("inf"), float("-inf")):
+    if not math.isfinite(number):
         return None
     return int(number) if number.is_integer() else number
 
@@ -946,7 +948,8 @@ class ZeekrAPIStatusSensor(CoordinatorEntity, SensorEntity):
                         )
                         x_vins[vin] = encrypted_vin
                     attrs["x_vins"] = x_vins
-                except Exception as e:
+                except (AttributeError, TypeError, ValueError) as e:
+                    # Missing key/IV (None), wrong key length or bad input.
                     _LOGGER.error("Failed to generate X-VIN: %s", e)
         return attrs
 
@@ -1045,7 +1048,7 @@ class ZeekrVehicleStatusSensor(CoordinatorEntity, SensorEntity):
 
     _attr_has_entity_name = True
 
-    _STATUS_MAP = {
+    _STATUS_MAP: ClassVar[dict[str, str]] = {
         "0": "Deep Sleep",
         "1": "Parked",
         "2": "Unlocked",
@@ -1088,7 +1091,7 @@ class ZeekrEngineStatusSensor(CoordinatorEntity, SensorEntity):
 
     _attr_has_entity_name = True
 
-    _STATUS_MAP = {
+    _STATUS_MAP: ClassVar[dict[str, str]] = {
         "engine-off": "Parked",
         "engine-running": "Driving",
         "ready": "Ready",
@@ -1132,7 +1135,7 @@ class ZeekrGearSensor(CoordinatorEntity, SensorEntity):
     # drivingBehaviourStatus.gearAutoStatus. All four codes were observed on a
     # 7X by selecting each gear and polling. The sibling field
     # transimissionGearPostion stays blank in every gear.
-    _GEAR_MAP = {
+    _GEAR_MAP: ClassVar[dict[str, str]] = {
         "0": "Park",
         "1": "Reverse",
         "2": "Neutral",
@@ -1508,12 +1511,12 @@ class ZeekrParkedDrainSensor(ZeekrSensor):
         info = (self.coordinator.data or {}).get(self.vin, {}).get("parkedDrain")
         if not info:
             return None
-        from datetime import datetime, timezone
+        from datetime import UTC, datetime
 
         return {
             "period": info.get("period"),
             "parked_since": datetime.fromtimestamp(
-                info["since"], tz=timezone.utc
+                info["since"], tz=UTC
             ).isoformat(),
             "hours": info.get("hours"),
             "soc_drop": info.get("soc_drop"),
