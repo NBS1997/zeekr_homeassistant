@@ -87,20 +87,23 @@ def _as_number(value) -> int | float | None:
     return int(number) if number.is_integer() else number
 
 
-# Fluid-level status codes. A healthy car reports brake fluid and coolant as 3,
-# so 3 reads as "normal". The app ships no table for the other values, so they
-# show as "code_<n>" until a real low-fluid reading shows what each one means.
-_FLUID_LEVEL_NORMAL = "3"
+# Fluid-level status codes. The app ships no table for them, and the fields do
+# not share one encoding: a car with every fluid topped up reports brake fluid
+# and coolant as 3 but washer fluid as 1 (confirmed on a 7X with a full washer
+# reservoir). Each field's normal code reads "normal"; any other value shows as
+# "code_<n>" until a real low-fluid reading shows what it means.
+_FLUID_NORMAL_BRAKE_COOLANT = "3"
+_FLUID_NORMAL_WASHER = "1"
 
 
-def _fluid_level(value) -> str | None:
+def _fluid_level(value, normal_code: str) -> str | None:
     """Turn a fluid-level status code into a state, or None when blank."""
     if value is None or isinstance(value, bool):
         return None
     code = str(value).strip()
     if code == "":
         return None
-    if code == _FLUID_LEVEL_NORMAL:
+    if code == normal_code:
         return "normal"
     return f"code_{code}"
 
@@ -363,21 +366,23 @@ async def async_setup_entry(
         )
 
         # Fluid levels. Text states, so no state class.
-        for key, name, section, field, icon in (
+        for key, name, section, field, icon, normal in (
             ("washer_fluid_level", "Washer Fluid Level", "maintenanceStatus",
-             "washerFluidLevelStatus", "mdi:wiper-wash"),
+             "washerFluidLevelStatus", "mdi:wiper-wash", _FLUID_NORMAL_WASHER),
             ("brake_fluid_level", "Brake Fluid Level", "maintenanceStatus",
-             "brakeFluidLevelStatus", "mdi:car-brake-fluid-level"),
+             "brakeFluidLevelStatus", "mdi:car-brake-fluid-level",
+             _FLUID_NORMAL_BRAKE_COOLANT),
             ("coolant_level", "Coolant Level", "runningStatus",
-             "engineCoolantLevelStatus", "mdi:car-coolant-level"),
+             "engineCoolantLevelStatus", "mdi:car-coolant-level",
+             _FLUID_NORMAL_BRAKE_COOLANT),
         ):
             fluid = ZeekrSensor(
                 coordinator,
                 vin,
                 key,
                 name,
-                lambda d, s=section, f=field: _fluid_level(
-                    d.get("additionalVehicleStatus", {}).get(s, {}).get(f)
+                lambda d, s=section, f=field, n=normal: _fluid_level(
+                    d.get("additionalVehicleStatus", {}).get(s, {}).get(f), n
                 ),
                 None,
                 None,

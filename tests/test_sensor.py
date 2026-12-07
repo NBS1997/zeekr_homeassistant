@@ -715,7 +715,7 @@ async def test_should_report_no_gear_when_the_field_is_blank_or_absent(monkeypat
         assert sensor.native_value is None, data
 
 
-async def test_should_report_fluid_levels_with_normal_for_code_3_and_raw_code_otherwise(
+async def test_should_report_each_fluid_as_normal_for_its_own_normal_code(
     monkeypatch,
 ):
     from homeassistant.const import EntityCategory
@@ -733,7 +733,7 @@ async def test_should_report_fluid_levels_with_normal_for_code_3_and_raw_code_ot
         },
     )
 
-    assert sensors["washer_fluid_level"].native_value == "code_1"
+    assert sensors["washer_fluid_level"].native_value == "normal"
     assert sensors["brake_fluid_level"].native_value == "normal"
     assert sensors["coolant_level"].native_value == "normal"
     for key in ("washer_fluid_level", "brake_fluid_level", "coolant_level"):
@@ -819,3 +819,24 @@ async def test_should_keep_tyre_temperatures_and_pressures_as_numeric_measuremen
     assert temp.device_class == SensorDeviceClass.TEMPERATURE
     assert temp.state_class == SensorStateClass.MEASUREMENT
     assert sensors["tire_pressure_driver"].native_value == 318
+
+
+async def test_should_report_raw_code_for_a_fluid_level_that_is_not_its_normal_code(
+    monkeypatch,
+):
+    sensors = await _setup_sensors_for(
+        monkeypatch,
+        {
+            "additionalVehicleStatus": {
+                "maintenanceStatus": {
+                    "washerFluidLevelStatus": "3",
+                    "brakeFluidLevelStatus": "1",
+                },
+                "runningStatus": {"engineCoolantLevelStatus": "2"},
+            }
+        },
+    )
+
+    assert sensors["washer_fluid_level"].native_value == "code_3"
+    assert sensors["brake_fluid_level"].native_value == "code_1"
+    assert sensors["coolant_level"].native_value == "code_2"
