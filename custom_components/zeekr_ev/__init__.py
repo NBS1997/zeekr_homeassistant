@@ -477,6 +477,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             return {"vin": vin, "routes": list(coord.cached_routes(vin).values())}
 
         raise HomeAssistantError(f"Vehicle with VIN {vin} not found")
+
     async def async_send_to_car(call: ServiceCall) -> ServiceResponse:
         """Push a navigation destination to the car (actuates it)."""
         vin = call.data.get(ATTR_VIN)
@@ -498,7 +499,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             )
 
         raise HomeAssistantError(
-            f"No Zeekr vehicle configured"
+            "No Zeekr vehicle configured"
             + (f" for VIN {vin}" if vin else "")
         )
 
