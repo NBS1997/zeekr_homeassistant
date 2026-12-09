@@ -49,7 +49,7 @@ def test_send_to_car_defaults():
         post.return_value = {"code": "000000"}
         navigation.send_to_car(_client(), VIN, 1.0, 2.0)
     body = json.loads(post.call_args.args[2])
-    assert body["name"] == "Destination" and body["address"] == ""
+    assert body["name"] == "Destination" and body["address"] == "Destination"
     assert body["csys"] == "WGS-84" and body["source"] == "zeekr"
 
 
@@ -80,12 +80,30 @@ async def test_async_send_to_car_success():
 async def test_async_send_to_car_failure_raises():
     vehicle = _vehicle_with_journey_log(VIN)
     coordinator = _coordinator_with_vehicle(vehicle)
+    with patch.object(navigation, "send_to_car",
+                      MagicMock(return_value={"code": "079001", "msg": "denied"})):
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_send_to_car(VIN, 1.0, 2.0)
+
+
+@pytest.mark.asyncio
+async def test_async_send_to_car_sends_heartbeat_first():
+    vehicle = _vehicle_with_journey_log(VIN)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator.command_heartbeat = True
+    coordinator.record_heartbeat = MagicMock()
+    order = []
+    resp = {"code": "000000", "data": {"msgId": "mid-2"}}
     with (
-        patch.object(
-            navigation,
-            "send_to_car",
-            MagicMock(return_value={"code": "079001", "msg": "denied"}),
+        patch(
+            "custom_components.zeekr_ev.heartbeat.send_heartbeat",
+            MagicMock(side_effect=lambda *a: order.append("hb") or {"ok": True}),
         ),
-        pytest.raises(HomeAssistantError),
+        patch.object(
+            navigation, "send_to_car",
+            MagicMock(side_effect=lambda *a: order.append("send") or resp),
+        ),
     ):
-        await coordinator.async_send_to_car(VIN, 1.0, 2.0)
+        out = await coordinator.async_send_to_car(VIN, -37.82, 147.63, "Church")
+    assert order == ["hb", "send"]
+    assert out["heartbeat"] == {"ok": True} and out["message_id"] == "mid-2"
