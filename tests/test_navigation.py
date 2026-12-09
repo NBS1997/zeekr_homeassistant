@@ -65,11 +65,14 @@ async def test_async_send_to_car_success():
     vehicle = _vehicle_with_journey_log(VIN)
     coordinator = _coordinator_with_vehicle(vehicle)
     resp = {"code": "000000", "data": {"poiName": "Office", "lat": -37.82,
-                                       "lon": 147.63, "msgId": "mid-1"}}
+                                       "lon": 147.63, "msgId": "mid-1",
+                                       "deviceId": "HU-1", "source": 1}}
     with patch.object(navigation, "send_to_car", MagicMock(return_value=resp)):
         out = await coordinator.async_send_to_car(VIN, -37.82, 147.63, "Office")
     assert out["message_id"] == "mid-1"
     assert out["name"] == "Office" and out["vin"] == VIN
+    assert out["device_id"] == "HU-1" and out["source"] == 1
+    assert out["code"] == "000000"
     coordinator.request_stats.async_inc_request.assert_awaited()
 
 
