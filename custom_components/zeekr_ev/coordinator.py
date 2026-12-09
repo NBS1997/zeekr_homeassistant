@@ -497,6 +497,21 @@ class ZeekrCoordinator(DataUpdateCoordinator):
     ) -> dict:
         """Push a navigation destination to the car (actuates it)."""
         from . import navigation
+        from .heartbeat import send_heartbeat
+
+        # Mark this account as an online device first, as the official app
+        # does continuously. 10 Dec 2026: shared-account sends without it were
+        # accepted and routed but never shown; the same send right after an
+        # app/hb was shown on the head unit.
+        heartbeat_result: dict | None = None
+        if self.command_heartbeat:
+            try:
+                heartbeat_result = await self.hass.async_add_executor_job(
+                    send_heartbeat, self.client, vin
+                )
+                self.record_heartbeat(heartbeat_result)
+            except Exception as err:  # noqa: BLE001 - never block the send
+                _LOGGER.debug("Zeekr heartbeat before send_to_car failed: %s", err)
 
         await self.request_stats.async_inc_request()
         resp = await self.hass.async_add_executor_job(
@@ -524,6 +539,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             "device_id": data.get("deviceId"),
             "source": data.get("source"),
             "code": resp.get("code") if isinstance(resp, dict) else None,
+            "heartbeat": heartbeat_result,
         }
         _LOGGER.info(
             "Sent destination %r to the car: message_id=%s device_id=%s source=%s",

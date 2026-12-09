@@ -42,7 +42,9 @@ def send_to_car(
     from zeekr_ev_api import network
 
     body = {
-        "address": address or "",
+        # The app always fills this (the POI's address line); never send it
+        # empty. Falls back to the destination name.
+        "address": address or name or "Destination",
         "city": "",
         "content": "",
         "csys": COORD_SYSTEM,
