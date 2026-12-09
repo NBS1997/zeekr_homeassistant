@@ -3,7 +3,8 @@
 Reverse-engineered from the 1.5.5 app: ``CarMapSncViewModel.sendToCar`` ->
 ``POST ms-lbs-service/api/v2.0/sendToCar`` with an ``LBSFriendSendToCarRequestBean``
 body. The app hardcodes ``csys`` = ``WGS-84`` (plain GPS lat/lon) and leaves
-``city``/``content`` empty; ``source`` = "1" (the phone app). The VIN rides in
+``city``/``content`` empty; ``source`` = "zeekr" (``com.zeekr.global.b.f12788d``,
+the app's default; OpenZeekr sends the same). The VIN rides in
 the ``X-VIN`` header, like the other remote-control calls. Signed with the
 client's normal keys/session -- no extra credentials.
 
@@ -18,8 +19,11 @@ from typing import Any
 
 SEND_TO_CAR_PATH = "ms-lbs-service/api/v2.0/sendToCar"
 
-# "1" = the phone app, confirmed accepted by the gateway.
-SOURCE_APP = "1"
+# What the official app sends (com.zeekr.global.b.f12788d = "zeekr"); the
+# gateway records it as source 0. 10 Dec 2026: sends with "1" (recorded as
+# source 1) were accepted and routed to the head unit but never shown, while
+# the official app's sends and a "zeekr" send from the shared account were.
+SOURCE_APP = "zeekr"
 COORD_SYSTEM = "WGS-84"
 
 

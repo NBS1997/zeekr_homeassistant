@@ -40,7 +40,7 @@ def test_send_to_car_builds_payload_and_header():
     body = captured["body"]
     assert body == {
         "address": "1 Main St", "city": "", "content": "", "csys": "WGS-84",
-        "latitude": -37.8236, "longitude": 147.6281, "name": "Office", "source": "1",
+        "latitude": -37.8236, "longitude": 147.6281, "name": "Office", "source": "zeekr",
     }
 
 
@@ -50,7 +50,7 @@ def test_send_to_car_defaults():
         navigation.send_to_car(_client(), VIN, 1.0, 2.0)
     body = json.loads(post.call_args.args[2])
     assert body["name"] == "Destination" and body["address"] == ""
-    assert body["csys"] == "WGS-84" and body["source"] == "1"
+    assert body["csys"] == "WGS-84" and body["source"] == "zeekr"
 
 
 def test_is_ok():
