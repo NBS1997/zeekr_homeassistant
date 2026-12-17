@@ -2,32 +2,41 @@
 
 import logging
 import re
-from typing import Dict, Any, Optional
+from typing import Any
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_COMMAND_HEARTBEAT,
+    CONF_COUNTRY_CODE,
+    CONF_DRIVE_SIDE,
+    CONF_DRIVING_POLLING_INTERVAL,
     CONF_HMAC_ACCESS_KEY,
     CONF_HMAC_SECRET_KEY,
+    CONF_OWNER_PASSWORD,
+    CONF_OWNER_USERNAME,
     CONF_PASSWORD,
     CONF_PASSWORD_PUBLIC_KEY,
     CONF_POLLING_INTERVAL,
     CONF_PROD_SECRET,
+    CONF_SLEEP_FULL_REFRESH_INTERVAL,
+    CONF_SMART_POLLING,
+    CONF_USE_LOCAL_API,
     CONF_USERNAME,
     CONF_VIN_IV,
     CONF_VIN_KEY,
-    CONF_COUNTRY_CODE,
-    CONF_USE_LOCAL_API,
-    CONF_DRIVE_SIDE,
+    COUNTRY_CODE_MAPPING,
+    DEFAULT_COMMAND_HEARTBEAT,
+    DEFAULT_DRIVING_POLLING_INTERVAL,
+    DEFAULT_POLLING_INTERVAL,
+    DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
+    DEFAULT_SMART_POLLING,
+    DOMAIN,
     DRIVE_SIDE_LHD,
     DRIVE_SIDE_RHD,
-    DEFAULT_POLLING_INTERVAL,
-    DOMAIN,
-    COUNTRY_CODE_MAPPING,
 )
 from .setup_errors import log_setup_error
 from .utils import get_zeekr_client_class
@@ -52,7 +61,7 @@ class ZeekrEVAPIFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: 
 
     def __init__(self) -> None:
         """Initialize."""
-        self._errors: Dict[str, str] = {}
+        self._errors: dict[str, str] = {}
         self._temp_client = None
         self._login_error = "setup_failed"
 
@@ -92,7 +101,7 @@ class ZeekrEVAPIFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: 
 
         return await self._show_config_form(user_input)
 
-    def _validate_input(self, user_input: Dict[str, Any]) -> Optional[str]:
+    def _validate_input(self, user_input: dict[str, Any]) -> str | None:
         """Validate user input format and length."""
         # Helper to strip and check
         def check_field(key, min_len=None, exact_len=None):
@@ -264,7 +273,7 @@ class ZeekrEVAPIFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: 
             stage = "login"
             await self.hass.async_add_executor_job(client.login)
             self._temp_client = client
-        except Exception as error:  # pylint: disable=broad-except
+        except Exception as error:  # noqa: BLE001 - any login failure is shown in the form
             self._login_error = log_setup_error(_LOGGER, error, stage=stage)
         else:
             return True
@@ -392,6 +401,22 @@ class ZeekrEVAPIOptionsFlowHandler(config_entries.OptionsFlow):
                             type=selector.TextSelectorType.PASSWORD
                         )
                     ),
+                    # Optional owner-account creds for the on-demand journey
+                    # pull (owner-gated trip log). Leaving them blank disables
+                    # the Pull Journey button/service. Logging in as the owner
+                    # bumps the owner's phone out of the Zeekr app.
+                    vol.Optional(
+                        CONF_OWNER_USERNAME,
+                        default=data.get(CONF_OWNER_USERNAME, ""),
+                    ): str,
+                    vol.Optional(
+                        CONF_OWNER_PASSWORD,
+                        default=data.get(CONF_OWNER_PASSWORD, ""),
+                    ): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD
+                        )
+                    ),
                     vol.Optional(
                         CONF_COUNTRY_CODE,
                         default=data.get(CONF_COUNTRY_CODE, ""),
@@ -400,6 +425,30 @@ class ZeekrEVAPIOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_POLLING_INTERVAL,
                         default=data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL),
                     ): int,
+                    vol.Optional(
+                        CONF_DRIVING_POLLING_INTERVAL,
+                        default=data.get(
+                            CONF_DRIVING_POLLING_INTERVAL,
+                            DEFAULT_DRIVING_POLLING_INTERVAL,
+                        ),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                    vol.Optional(
+                        CONF_SMART_POLLING,
+                        default=data.get(CONF_SMART_POLLING, DEFAULT_SMART_POLLING),
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_SLEEP_FULL_REFRESH_INTERVAL,
+                        default=data.get(
+                            CONF_SLEEP_FULL_REFRESH_INTERVAL,
+                            DEFAULT_SLEEP_FULL_REFRESH_INTERVAL,
+                        ),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=1)),
+                    vol.Optional(
+                        CONF_COMMAND_HEARTBEAT,
+                        default=data.get(
+                            CONF_COMMAND_HEARTBEAT, DEFAULT_COMMAND_HEARTBEAT
+                        ),
+                    ): selector.BooleanSelector(),
                     vol.Optional(
                         CONF_HMAC_ACCESS_KEY,
                         default=data.get(CONF_HMAC_ACCESS_KEY, ""),
@@ -487,7 +536,7 @@ class ZeekrEVAPIOptionsFlowHandler(config_entries.OptionsFlow):
             )
             stage = "login"
             await self.hass.async_add_executor_job(client.login)
-        except Exception as error:  # pylint: disable=broad-except
+        except Exception as error:  # noqa: BLE001 - any login failure is shown in the form
             self._login_error = log_setup_error(_LOGGER, error, stage=stage)
         else:
             return True

@@ -2,7 +2,7 @@ import importlib
 import logging
 import re
 from importlib import metadata
-from typing import Dict, Any, Optional
+from typing import Any
 
 from .const import (
     CONF_HMAC_ACCESS_KEY,
@@ -78,7 +78,7 @@ def is_base64(s: str) -> bool:
     return bool(re.match(pattern, s)) and (len(s) % 4 == 0)
 
 
-def validate_input(user_input: Dict[str, Any]) -> Optional[str]:
+def validate_input(user_input: dict[str, Any]) -> str | None:
     """Validate user input format and length."""
     # Helper to strip and check
     def check_field(key, min_len=None, exact_len=None):

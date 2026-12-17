@@ -1,0 +1,4 @@
+# Ruff lint config. Rules are ruff's default set for the version pinned in
+# .pre-commit-config.yaml; bump both together.
+target-version = "py313"
+line-length = 88

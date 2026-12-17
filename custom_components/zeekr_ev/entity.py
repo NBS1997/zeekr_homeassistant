@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
@@ -11,15 +12,14 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import (
+    VTM_SETTLE_SECONDS,
+    ZeekrCoordinator,
     _apply_vtm_pending,
     _merge_vtm_off_status,
     get_vtm_setting,
-    VTM_SETTLE_SECONDS,
-    ZeekrCoordinator,
 )
 from .remote import async_remote_control
 
-import logging
 _LOGGER = logging.getLogger(__name__)
 
 

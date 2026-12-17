@@ -1,7 +1,9 @@
-from unittest.mock import MagicMock, AsyncMock
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
-from custom_components.zeekr_ev.lock import ZeekrLock, async_setup_entry
+
 from custom_components.zeekr_ev.const import DOMAIN
+from custom_components.zeekr_ev.lock import ZeekrLock, async_setup_entry
 
 
 class MockVehicle:

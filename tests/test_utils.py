@@ -1,7 +1,7 @@
+import importlib.util
 import sys
 import types
 import unittest
-import importlib.util
 from pathlib import Path
 from unittest.mock import patch
 
@@ -78,9 +78,8 @@ class TestGetApiVersion(unittest.TestCase):
             utils.metadata,
             "version",
             side_effect=utils.metadata.PackageNotFoundError("missing"),
-        ):
-            with patch.object(utils.importlib, "import_module", return_value=_RootModule()):
-                self.assertEqual(utils.get_api_version(client), "2.3.4")
+        ), patch.object(utils.importlib, "import_module", return_value=_RootModule()):
+            self.assertEqual(utils.get_api_version(client), "2.3.4")
 
     def test_unresolvable_returns_none(self):
         client = _client_with_module("some_api.client")
@@ -89,9 +88,8 @@ class TestGetApiVersion(unittest.TestCase):
             utils.metadata,
             "version",
             side_effect=utils.metadata.PackageNotFoundError("missing"),
-        ):
-            with patch.object(utils.importlib, "import_module", side_effect=ImportError):
-                self.assertIsNone(utils.get_api_version(client))
+        ), patch.object(utils.importlib, "import_module", side_effect=ImportError):
+            self.assertIsNone(utils.get_api_version(client))
 
 
 if __name__ == "__main__":

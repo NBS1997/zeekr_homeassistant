@@ -1,8 +1,12 @@
-from unittest.mock import MagicMock, AsyncMock, patch
-import pytest
 import asyncio
-from custom_components.zeekr_ev.coordinator import ZeekrCoordinator
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+
 from custom_components.zeekr_ev.const import DOMAIN
+from custom_components.zeekr_ev.coordinator import ZeekrCoordinator
 
 
 class MockVehicle:
@@ -19,6 +23,7 @@ class MockVehicle:
 class MockClient:
     def __init__(self, vehicles):
         self.get_vehicle_list = MagicMock(return_value=vehicles)
+        self.login = MagicMock()
 
 
 class DummyConfig:
@@ -39,14 +44,15 @@ class DummyHass:
         self.loop = asyncio.get_event_loop()
 
 
-def mock_data_update_coordinator_init(self, hass, logger, name, update_interval=None, update_method=None, request_refresh_debouncer=None):
+def mock_data_update_coordinator_init(self, hass, logger, name, update_interval=None, update_method=None, request_refresh_debouncer=None, config_entry=None):
     """Mock DataUpdateCoordinator.__init__ to set basic attributes."""
     self.hass = hass
     self.logger = logger
     self.name = name
+    self.config_entry = config_entry
     self.update_interval = update_interval
     self.data = None  # matches DataUpdateCoordinator, which initialises data to None
-    self._listeners = []
+    self._listeners = {}  # HA keys listeners by remove-callback; values() is iterated
     self._micro_controller = MagicMock()
 
 
@@ -382,6 +388,10 @@ def _coordinator_with_vehicle(vehicle):
     coordinator.request_stats.async_inc_request = AsyncMock()
     coordinator._vtm_store = MagicMock()
     coordinator._vtm_store.async_load = AsyncMock(return_value=None)
+    coordinator._owner_journey_store = MagicMock()
+    coordinator._owner_journey_store.async_load = AsyncMock(return_value=None)
+    coordinator._owner_routes_store = MagicMock()
+    coordinator._owner_routes_store.async_load = AsyncMock(return_value=None)
     return coordinator
 
 
@@ -393,7 +403,7 @@ def _vehicle_with_journey_log(vin="VIN1"):
     the coordinator and leak the previous poll's keys into the next one.
     """
     vehicle = MockVehicle(vin)
-    vehicle.get_status.side_effect = lambda: {}
+    vehicle.get_status.side_effect = dict
     vehicle.get_remote_control_state.return_value = {"remote": "ok"}
     vehicle.get_charging_status.return_value = {"status": "ok"}
     vehicle.get_charging_limit.return_value = {"soc": "800"}
@@ -858,6 +868,645 @@ async def test_vtm_status_carries_forward_after_discovery():
 
         assert second["vtmStatus"] == first["vtmStatus"]
         assert coordinator._secondary_stale_count[("VIN1", "vtmStatus")] == 1
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+# A status error carrying the single-session "logged in elsewhere" code.
+_BUMP_ERROR = Exception(
+    "Failed to get vehicle status: {'code': '079021', 'msg': "
+    "'The account is currently logged in elsewhere.'}"
+)
+
+
+def test_is_session_bumped_detects_079021():
+    """The 079021 business code is recognised in a stringified fetch error."""
+    from custom_components.zeekr_ev.coordinator import _is_session_bumped
+
+    assert _is_session_bumped(_BUMP_ERROR) is True
+    assert _is_session_bumped(Exception("API Error")) is False
+
+
+@pytest.mark.asyncio
+async def test_coordinator_reclaims_session_on_bump_and_retries():
+    """A 079021 failure triggers one re-login, then the retry succeeds."""
+    vin = "VIN1"
+    good_status = {"additionalVehicleStatus": {"foo": "bar"}}
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.side_effect = [_BUMP_ERROR, good_status]
+    coordinator = _coordinator_with_vehicle(vehicle)
+
+    try:
+        result = await coordinator._async_update_vehicle(vehicle)
+        assert result == (vin, good_status)
+        # Reclaimed exactly once, and the status fetch was retried.
+        coordinator.client.login.assert_called_once_with(relogin=True)
+        assert vehicle.get_status.call_count == 2
+        # A reclaimed-and-confirmed poll leaves no stale streak behind.
+        assert vin not in coordinator._stale_count
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+def _owner_coordinator(vin="VIN1", owner_creds=True):
+    """Coordinator wired to a mock vehicle, with owner creds on the entry."""
+    vehicle = _vehicle_with_journey_log(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator.vehicles = [vehicle]
+    coordinator.data = {vin: {}}
+    if owner_creds:
+        coordinator.entry.data = {
+            "polling_interval": 60,
+            "owner_username": "owner@example.com",
+            "owner_password": "s3cret",
+        }
+    else:
+        coordinator.entry.data = {"polling_interval": 60}
+    return coordinator
+
+
+@pytest.mark.asyncio
+async def test_owner_journey_overrides_shared_log():
+    """A manual owner pull overrides the (owner-gated) shared journey log."""
+    vin = "VIN1"
+    vehicle = _vehicle_with_journey_log(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator._owner_journey = {vin: {"total": 3, "data": [{"tripId": 9}]}}
+    coordinator._owner_journey_pulled_at = {vin: "2026-12-06T00:00:00+00:00"}
+
+    try:
+        _, data = await coordinator._async_update_vehicle(vehicle)
+        assert data["journeyLog"] == {"total": 3, "data": [{"tripId": 9}]}
+        assert data["journeyLogOwnerPulledAt"] == "2026-12-06T00:00:00+00:00"
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_coordinator_bump_then_still_bumped_serves_stale():
+    """If the retry is still bumped, carry-forward/stale handling takes over."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.side_effect = _BUMP_ERROR
+    coordinator = _coordinator_with_vehicle(vehicle)
+    previous = {vin: {"additionalVehicleStatus": {"foo": "bar"}}}
+    coordinator.data = previous
+
+    try:
+        result = await coordinator._async_update_vehicle(vehicle)
+        # Reclaim attempted once; retry still failed, so serve last-known.
+        coordinator.client.login.assert_called_once_with(relogin=True)
+        assert vehicle.get_status.call_count == 2
+        assert result == (vin, previous[vin])
+        assert coordinator._stale_count.get(vin) == 1
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_success():
+    """Owner pull logs in, stores the slot, merges into data, summarises."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(
+            return_value={"total": 2, "data": [{"tripId": 1}, {"tripId": 2}]}
+        ),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+
+        assert summary == {vin: 2}
+        owner_client.login.assert_called_once()
+        owner_vehicle.get_journey_log.assert_called_once_with(
+            page_size=50, days_back=365, end_time=0
+        )
+        assert coordinator._owner_journey[vin]["total"] == 2
+        assert coordinator.data[vin]["journeyLog"]["total"] == 2
+        assert coordinator.data[vin]["journeyLogOwnerPulledAt"]
+        # A successful pull persists the slots.
+        coordinator._owner_journey_store.async_delay_save.assert_called_once()
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_reclaim_session_is_rate_limited():
+    """Reclaim re-logs in at most once per cooldown window."""
+    vehicle = MockVehicle("VIN1")
+    coordinator = _coordinator_with_vehicle(vehicle)
+
+    try:
+        await coordinator._reclaim_session()
+        await coordinator._reclaim_session()
+        # The second call is inside the cooldown, so no second login.
+        coordinator.client.login.assert_called_once_with(relogin=True)
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_non_bump_error_does_not_reclaim():
+    """A non-079021 fetch error never triggers a re-login."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.side_effect = Exception("API Error")
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator.data = {vin: {"additionalVehicleStatus": {"foo": "bar"}}}
+
+    try:
+        await coordinator._async_update_vehicle(vehicle)
+        coordinator.client.login.assert_not_called()
+        assert vehicle.get_status.call_count == 1
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_requires_credentials():
+    """Without owner creds the pull raises and never builds a client."""
+    coordinator = _owner_coordinator(owner_creds=False)
+    assert coordinator.has_owner_credentials() is False
+
+    try:
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_pull_owner_journey("VIN1")
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+def test_journey_trips_tolerates_both_shapes():
+    """journey_trips reads rows from the documented `list` or the live `data`."""
+    from custom_components.zeekr_ev.coordinator import journey_trips
+
+    assert journey_trips({"total": 2, "list": [{"tripId": 1}, {"tripId": 2}]}) == [
+        {"tripId": 1},
+        {"tripId": 2},
+    ]
+    # Live owner responses nest rows under `data` with `list` empty/absent.
+    assert journey_trips({"total": 1, "list": [], "data": [{"tripId": 9}]}) == [
+        {"tripId": 9}
+    ]
+    assert journey_trips({"total": 1, "data": [{"tripId": 9}]}) == [{"tripId": 9}]
+    # Explicit null, missing key, or a non-dict all yield an empty list.
+    assert journey_trips({"total": 0, "data": None}) == []
+    assert journey_trips({}) == []
+    assert journey_trips(None) == []
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_counts_list_shape():
+    """The pull summary counts rows even when the API uses the `list` key."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(
+            return_value={
+                "total": 3,
+                "list": [{"tripId": 1}, {"tripId": 2}, {"tripId": 3}],
+            }
+        ),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        assert summary == {vin: 3}
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+def test_coordinator_passes_config_entry_to_base():
+    """The coordinator must hand its entry to DataUpdateCoordinator, so that
+    async_config_entry_first_refresh works when async_reload_entry calls
+    async_setup_entry directly (options save / reload) outside HA's context."""
+    vehicle = MockVehicle("VIN1")
+    coordinator = _coordinator_with_vehicle(vehicle)
+    try:
+        assert coordinator.config_entry is coordinator.entry
+        assert coordinator.config_entry is not None
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_paginates_full_history():
+    """The pull walks back in time window by window and merges all trips."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    base = 1_700_000_000_000
+
+    def trips(lo, hi):
+        # Newest first, as the API returns them.
+        return [{"tripId": i, "startTime": base - i * 1000} for i in range(lo, hi)]
+
+    page1 = {"total": 120, "data": trips(0, 50)}
+    page2 = {"total": 70, "data": trips(50, 100)}
+    page3 = {"total": 20, "data": trips(100, 120)}
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(side_effect=[page1, page2, page3]),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        # All 120 trips collected across three windows (50 + 50 + 20).
+        assert summary == {vin: 120}
+        assert len(coordinator._owner_journey[vin]["data"]) == 120
+        assert coordinator._owner_journey[vin]["total"] == 120
+        # Each window ends just before the oldest trip of the previous one.
+        ends = [
+            c.kwargs["end_time"]
+            for c in owner_vehicle.get_journey_log.call_args_list
+        ]
+        assert ends == [0, base - 49_000 - 1, base - 99_000 - 1]
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_stops_when_paging_ignored():
+    """A server that returns the same page every time still terminates."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    same = {
+        "total": 999,
+        "data": [{"tripId": i, "startTime": 1_000_000 - i} for i in range(50)],
+    }
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(return_value=same),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        # Second page adds nothing new -> stop; only the first 50 kept.
+        assert summary == {vin: 50}
+        assert owner_vehicle.get_journey_log.call_count == 2
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_journey_empty_keeps_stored_log():
+    """An empty/refused pull does not wipe a previously stored owner log."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+    coordinator._owner_journey = {vin: {"total": 2, "data": [{"tripId": 1}]}}
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_journey_log=MagicMock(return_value={}),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        summary = await coordinator.async_pull_owner_journey(vin)
+        # Stored log preserved, summary reports the stored count, no save.
+        assert coordinator._owner_journey[vin]["data"] == [{"tripId": 1}]
+        assert summary == {vin: 1}
+        coordinator._owner_journey_store.async_delay_save.assert_not_called()
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_async_init_stats_restores_owner_journey():
+    """Persisted owner trips are reloaded on init so a restart keeps them."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    coordinator._owner_journey_store.async_load = AsyncMock(
+        return_value={
+            "journey": {vin: {"total": 2, "data": [{"tripId": 7}]}},
+            "pulled_at": {vin: "2026-12-06T00:00:00+00:00"},
+        }
+    )
+    coordinator.api_version = None
+    coordinator.hass.async_add_executor_job = AsyncMock(return_value="x")
+
+    try:
+        await coordinator.async_init_stats()
+        assert coordinator._owner_journey[vin]["data"] == [{"tripId": 7}]
+        assert coordinator._owner_journey_pulled_at[vin] == (
+            "2026-12-06T00:00:00+00:00"
+        )
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_trackpoints_success():
+    """Owner trackpoint pull normalises points, stores the route, persists."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_trip_trackpoints=MagicMock(
+            return_value={
+                "list": [
+                    {"latitude": -37.80, "longitude": 144.90},
+                    {"latitude": -37.81, "longitude": 144.91},
+                ]
+            }
+        ),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        result = await coordinator.async_pull_owner_trackpoints(
+            vin, 7, 1700000000000
+        )
+        assert result["points"] == 2
+        assert result["geojson"]["type"] == "LineString"
+        assert result["geojson"]["coordinates"][0] == [144.9, -37.8]
+        owner_vehicle.get_trip_trackpoints.assert_called_once_with(
+            1700000000000, 7
+        )
+        # Cached by trip id, and it is the vehicle's latest route.
+        stored = coordinator.cached_route(vin, 7)
+        assert stored["count"] == 2
+        assert stored["trip_id"] == 7
+        assert coordinator.last_route(vin) is stored
+        coordinator._owner_routes_store.async_delay_save.assert_called_once()
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_trackpoints_empty_raises():
+    """A trip with no trackpoints raises rather than storing an empty route."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin,
+        get_trip_trackpoints=MagicMock(return_value={}),
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_pull_owner_trackpoints(vin, 7, 1)
+        assert coordinator.cached_route(vin, 7) is None
+        assert coordinator.last_route(vin) is None
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_pull_owner_routes_batch_caches_all_in_one_login():
+    """Batch route pull logs in once, caches every trip, and skips re-runs."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+    coordinator._owner_journey = {
+        vin: {
+            "total": 2,
+            "data": [
+                {"tripId": 10, "reportTime": 1000, "startTime": 200},
+                {"tripId": 11, "reportTime": 1100, "startTime": 300},
+            ],
+        }
+    }
+    tp = {
+        "list": [
+            {"latitude": -37.80, "longitude": 144.90},
+            {"latitude": -37.81, "longitude": 144.91},
+        ]
+    }
+    owner_vehicle = SimpleNamespace(
+        vin=vin, get_trip_trackpoints=MagicMock(return_value=tp)
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        result = await coordinator.async_pull_owner_routes(vin)
+        assert result["fetched"] == 2
+        assert result["failed"] == 0
+        assert result["cached_total"] == 2
+        owner_client.login.assert_called_once()
+        assert owner_vehicle.get_trip_trackpoints.call_count == 2
+        assert coordinator.cached_route(vin, 10)["count"] == 2
+        assert set(coordinator.cached_routes(vin)) == {"1000_10", "1100_11"}
+
+        # Re-running skips already-cached trips: no new login, no fetches.
+        owner_vehicle.get_trip_trackpoints.reset_mock()
+        again = await coordinator.async_pull_owner_routes(vin)
+        assert again["fetched"] == 0
+        assert again["cached_total"] == 2
+        owner_vehicle.get_trip_trackpoints.assert_not_called()
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_routes_with_repeating_trip_ids_do_not_collide():
+    """tripId restarts daily: two trips #1 on different days keep own routes."""
+    vin = "VIN1"
+    coordinator = _owner_coordinator(vin)
+    coordinator._owner_journey = {
+        vin: {
+            "total": 2,
+            "data": [
+                {"tripId": 1, "reportTime": 2000, "startTime": 2000},  # today
+                {"tripId": 1, "reportTime": 1000, "startTime": 1000},  # yesterday
+            ],
+        }
+    }
+
+    def trackpoints(report_time, trip_id):
+        # A different place per trip so a mix-up would be visible.
+        lat = -37.0 if report_time == 2000 else -38.0
+        return {"list": [{"latitude": lat, "longitude": 147.0},
+                         {"latitude": lat + 0.1, "longitude": 147.1}]}
+
+    owner_vehicle = SimpleNamespace(
+        vin=vin, get_trip_trackpoints=MagicMock(side_effect=trackpoints)
+    )
+    owner_client = SimpleNamespace(
+        login=MagicMock(),
+        get_vehicle_list=MagicMock(return_value=[owner_vehicle]),
+    )
+    coordinator._build_owner_client = MagicMock(return_value=owner_client)
+
+    try:
+        result = await coordinator.async_pull_owner_routes(vin)
+        assert result["fetched"] == 2
+        assert result["cached_total"] == 2
+        today = coordinator.cached_route(vin, 1, 2000)
+        yesterday = coordinator.cached_route(vin, 1, 1000)
+        assert today["points"][0]["lat"] == -37.0
+        assert yesterday["points"][0]["lat"] == -38.0
+        # Without a report time, the most recent trip #1 wins.
+        assert coordinator.cached_route(vin, 1) is today
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_init_rekeys_routes_stored_by_bare_trip_id():
+    """Routes saved by older versions (keyed by tripId) are re-keyed on load."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    coordinator = _coordinator_with_vehicle(vehicle)
+    legacy_route = {"trip_id": 3, "trip_report_time": 5000, "points": [], "count": 0}
+    coordinator._owner_routes_store.async_load = AsyncMock(
+        return_value={"routes": {vin: {"3": legacy_route}}, "last": {vin: "3"}}
+    )
+    coordinator.hass.async_add_executor_job = AsyncMock(return_value="x")
+
+    try:
+        await coordinator.async_init_stats()
+        assert set(coordinator.cached_routes(vin)) == {"5000_3"}
+        assert coordinator.cached_route(vin, 3, 5000) == legacy_route
+        # The old bare-id "last" pointer still resolves.
+        assert coordinator.last_route(vin) == legacy_route
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+def _adaptive_coordinator(vehicle):
+    client = MockClient([vehicle])
+    hass = DummyHass()
+    with patch(
+        "homeassistant.helpers.update_coordinator.DataUpdateCoordinator.__init__",
+        side_effect=mock_data_update_coordinator_init,
+        autospec=True,
+    ):
+        coordinator = ZeekrCoordinator(hass, client, DummyConfig())
+    coordinator.request_stats = MagicMock()
+    coordinator.request_stats.async_inc_request = AsyncMock()
+    coordinator.request_stats.async_inc_invoke = AsyncMock()
+    return coordinator
+
+
+@pytest.mark.asyncio
+async def test_smart_polling_skips_secondaries_while_asleep():
+    """Asleep and unplugged: second sleeping poll is status-only, data carried."""
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.return_value = {
+        "basicVehicleStatus": {"usageMode": "0", "engineStatus": "engine-off"},
+        "additionalVehicleStatus": {
+            "electricVehicleStatus": {"statusOfChargerConnection": "0", "chargerState": "0"}
+        },
+    }
+    vehicle.get_remote_control_state.return_value = {"remote": "ok"}
+    vehicle.get_charging_status.return_value = {"status": "idle"}
+    vehicle.get_charging_limit.return_value = {"soc": "800"}
+    vehicle.get_charge_plan.return_value = {"startTime": "00:00"}
+    vehicle.get_travel_plan.return_value = {"scheduledTime": "1"}
+    coordinator = _adaptive_coordinator(vehicle)
+    try:
+        await coordinator._async_update_data()  # first poll: full
+        assert vehicle.get_charging_limit.call_count == 1
+        data = await coordinator._async_update_data()  # asleep: status only
+        assert vehicle.get_status.call_count == 2
+        assert vehicle.get_charging_limit.call_count == 1
+        assert vehicle.get_remote_control_state.call_count == 1
+        assert data[vin]["chargingLimit"]["soc"] == "800"
+        assert data[vin]["chargePlan"]["startTime"] == "00:00"
+        assert data[vin]["additionalVehicleStatus"]["remoteControlState"]["remote"] == "ok"
+        assert data[vin]["chargingStatus"]["status"] == "idle"
+
+        # A command forces the next poll to be full again.
+        await coordinator.async_inc_invoke()
+        await coordinator._async_update_data()
+        assert vehicle.get_charging_limit.call_count == 2
+
+        # So does the Poll Vehicle Data button.
+        coordinator.poll_planner._force_full_until = 0
+        coordinator.request_full_poll(vin)
+        await coordinator._async_update_data()
+        assert vehicle.get_charging_limit.call_count == 3
+        await coordinator._async_update_data()
+        assert vehicle.get_charging_limit.call_count == 3
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_driving_switches_to_driving_interval():
+    from datetime import timedelta
+
+    vin = "VIN1"
+    vehicle = MockVehicle(vin)
+    vehicle.get_status.return_value = {
+        "basicVehicleStatus": {"usageMode": "13", "engineStatus": "engine-running", "speed": "50"}
+    }
+    coordinator = _adaptive_coordinator(vehicle)
+    try:
+        assert coordinator.update_interval == timedelta(minutes=60)
+        await coordinator._async_update_data()
+        assert coordinator.update_interval == timedelta(seconds=60)
+        vehicle.get_status.return_value = {
+            "basicVehicleStatus": {"usageMode": "1", "engineStatus": "engine-off", "speed": "0"}
+        }
+        await coordinator._async_update_data()
+        assert coordinator.update_interval == timedelta(minutes=60)
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()

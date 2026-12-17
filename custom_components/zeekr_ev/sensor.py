@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import math
+from typing import ClassVar
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -14,8 +16,10 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     PERCENTAGE,
+    EntityCategory,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
+    UnitOfInformation,
     UnitOfLength,
     UnitOfPower,
     UnitOfPressure,
@@ -28,8 +32,10 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
-from .coordinator import ZeekrCoordinator
+from .const import CONF_DRIVE_SIDE, DOMAIN, DRIVE_SIDE_LHD, DRIVE_SIDE_RHD
+from .coordinator import ZeekrCoordinator, journey_trips
+from .places import compute_places
+from .routes import DEFAULT_MAX_ROUTE_POINTS, downsample, to_geojson
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,7 +54,7 @@ def _latest_journey_trip(data: dict) -> dict:
     is not guaranteed — so we pick the trip with the highest startTime
     explicitly rather than trusting index 0.
     """
-    trips = data.get("journeyLog", {}).get("data") or []
+    trips = journey_trips(data.get("journeyLog"))
     if not trips:
         return {}
     return max(trips, key=lambda t: t.get("startTime") or 0)
@@ -78,9 +84,41 @@ def _as_number(value) -> int | float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if number != number or number in (float("inf"), float("-inf")):
+    if not math.isfinite(number):
         return None
     return int(number) if number.is_integer() else number
+
+
+# Fluid-level status codes. The app ships no table for them, and the fields do
+# not share one encoding: a car with every fluid topped up reports brake fluid
+# and coolant as 3 but washer fluid as 1 (confirmed on a 7X with a full washer
+# reservoir). Each field's normal code reads "normal"; any other value shows as
+# "code_<n>" until a real low-fluid reading shows what it means.
+_FLUID_NORMAL_BRAKE_COOLANT = "3"
+_FLUID_NORMAL_WASHER = "1"
+
+
+def _fluid_level(value, normal_code: str) -> str | None:
+    """Turn a fluid-level status code into a state, or None when blank."""
+    if value is None or isinstance(value, bool):
+        return None
+    code = str(value).strip()
+    if code == "":
+        return None
+    if code == normal_code:
+        return "normal"
+    return f"code_{code}"
+
+
+def _state_of_health(value) -> int | float | None:
+    """A state-of-health percentage, or None when the car does not report one.
+
+    Cars that do not measure it send "0", which is not a real reading.
+    """
+    number = _as_number(value)
+    if number is None or not 0 < number <= 100:
+        return None
+    return number
 
 
 def get_tire_position_label(api_position: str, drive_side: str) -> str:
@@ -299,14 +337,62 @@ async def async_setup_entry(
                 vin,
                 "aux_battery_voltage",
                 "12V Battery Voltage",
-                lambda d: d.get("additionalVehicleStatus", {})
-                .get("maintenanceStatus", {})
-                .get("mainBatteryStatus", {})
-                .get("voltage"),
+                lambda d: _as_number(
+                    d.get("additionalVehicleStatus", {})
+                    .get("maintenanceStatus", {})
+                    .get("mainBatteryStatus", {})
+                    .get("voltage")
+                ),
                 UnitOfElectricPotential.VOLT,
                 SensorDeviceClass.VOLTAGE,
             )
         )
+        # 12 V battery state of health, in percent. Kept as a measurement so
+        # Home Assistant records long-term statistics for trending. Cars that
+        # do not measure it report "0", which shows as unknown.
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "aux_battery_health",
+                "12V Battery Health",
+                lambda d: _state_of_health(
+                    d.get("additionalVehicleStatus", {})
+                    .get("maintenanceStatus", {})
+                    .get("mainBatteryStatus", {})
+                    .get("stateOfHealth")
+                ),
+                PERCENTAGE,
+                None,
+            )
+        )
+
+        # Fluid levels. Text states, so no state class.
+        for key, name, section, field, icon, normal in (
+            ("washer_fluid_level", "Washer Fluid Level", "maintenanceStatus",
+             "washerFluidLevelStatus", "mdi:wiper-wash", _FLUID_NORMAL_WASHER),
+            ("brake_fluid_level", "Brake Fluid Level", "maintenanceStatus",
+             "brakeFluidLevelStatus", "mdi:car-brake-fluid-level",
+             _FLUID_NORMAL_BRAKE_COOLANT),
+            ("coolant_level", "Coolant Level", "runningStatus",
+             "engineCoolantLevelStatus", "mdi:car-coolant-level",
+             _FLUID_NORMAL_BRAKE_COOLANT),
+        ):
+            fluid = ZeekrSensor(
+                coordinator,
+                vin,
+                key,
+                name,
+                lambda d, s=section, f=field, n=normal: _fluid_level(
+                    d.get("additionalVehicleStatus", {}).get(s, {}).get(f), n
+                ),
+                None,
+                None,
+                None,
+            )
+            fluid._attr_entity_category = EntityCategory.DIAGNOSTIC
+            fluid._attr_icon = icon
+            entities.append(fluid)
 
         # Trip 1 distance. The status already carries it next to tripMeter2.
         # On a car whose first trip meter was never reset it follows the
@@ -399,9 +485,11 @@ async def async_setup_entry(
                     vin,
                     f"tire_pressure_{tire.lower()}",
                     f"Tire Pressure {display_label}",
-                    lambda d, t=tire: d.get("additionalVehicleStatus", {})
-                    .get("maintenanceStatus", {})
-                    .get(f"tyreStatus{t}"),
+                    lambda d, t=tire: _as_number(
+                        d.get("additionalVehicleStatus", {})
+                        .get("maintenanceStatus", {})
+                        .get(f"tyreStatus{t}")
+                    ),
                     UnitOfPressure.KPA,
                     SensorDeviceClass.PRESSURE,
                 )
@@ -412,9 +500,11 @@ async def async_setup_entry(
                     vin,
                     f"tire_temperature_{tire.lower()}",
                     f"Tire Temperature {display_label}",
-                    lambda d, t=tire: d.get("additionalVehicleStatus", {})
-                    .get("maintenanceStatus", {})
-                    .get(f"tyreTemp{t}"),
+                    lambda d, t=tire: _as_number(
+                        d.get("additionalVehicleStatus", {})
+                        .get("maintenanceStatus", {})
+                        .get(f"tyreTemp{t}")
+                    ),
                     UnitOfTemperature.CELSIUS,
                     SensorDeviceClass.TEMPERATURE,
                 )
@@ -596,8 +686,162 @@ async def async_setup_entry(
         )
         # Journey Log sensor with trip history as attributes
         entities.append(ZeekrJourneyLogSensor(coordinator, vin))
+        entities.append(ZeekrPlacesSensor(coordinator, vin))
+        entities.append(ZeekrLastRouteSensor(coordinator, vin))
+        entities.append(ZeekrRoutesCachedSensor(coordinator, vin))
+
+        # Car eSIM data plan (fetched every few hours; see extras.py)
+        for key, name, field in (
+            ("data_plan_remaining", "Data Plan Remaining", "remain"),
+            ("data_plan_used", "Data Plan Used", "usage"),
+            ("data_plan_total", "Data Plan Total", "total"),
+        ):
+            entities.append(
+                ZeekrSensor(
+                    coordinator,
+                    vin,
+                    key,
+                    name,
+                    lambda d, f=field: (d.get("dataUsage") or {}).get(f),
+                    UnitOfInformation.GIGABYTES,
+                    SensorDeviceClass.DATA_SIZE,
+                    SensorStateClass.MEASUREMENT,
+                )
+            )
+        entities.append(ZeekrShareExpirySensor(coordinator, vin))
+        entities.append(ZeekrParkedDrainSensor(coordinator, vin))
+        # Message inbox (inbox.py, every few minutes)
+        entities.append(
+            ZeekrSensor(
+                coordinator, vin, "vehicle_notices_unread", "Vehicle Notices Unread",
+                lambda d: (d.get("messageInbox") or {}).get("vehicleUnread"),
+                None, None, SensorStateClass.MEASUREMENT,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator, vin, "app_notices_unread", "App Notices Unread",
+                lambda d: (d.get("messageInbox") or {}).get("zeekrUnread"),
+                None, None, SensorStateClass.MEASUREMENT,
+            )
+        )
+        entities.append(ZeekrLastMessageSensor(coordinator, vin))
+        # Cabin air quality level reported by the car (0 = good).
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "interior_pm25_level",
+                "Interior PM2.5 Level",
+                lambda d: _as_number(
+                    (d.get("additionalVehicleStatus") or {})
+                    .get("pollutionStatus", {})
+                    .get("interiorPM25Level")
+                ),
+                None,
+                None,
+            )
+        )
+
+        # Power mode code (extras.py, every poll). Code meanings unconfirmed:
+        # 0 seen with the car parked and locked.
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "power_mode",
+                "Power Mode",
+                lambda d: (d.get("powerMode") or {}).get("code"),
+                None,
+                None,
+                None,
+            )
+        )
+        # Seat heating levels 0-3 (extras.py, every poll)
+        for seat, label in (
+            ("driver", "Driver"),
+            ("passenger", "Passenger"),
+            ("rear_left", "Rear Left"),
+            ("rear_right", "Rear Right"),
+        ):
+            entities.append(
+                ZeekrSensor(
+                    coordinator,
+                    vin,
+                    f"seat_heat_level_{seat}",
+                    f"{label} Seat Heating Level",
+                    lambda d, s=seat: (
+                        (d.get("cabinClimate") or {}).get("seatHeatLevel") or {}
+                    ).get(s),
+                    None,
+                    None,
+                    SensorStateClass.MEASUREMENT,
+                )
+            )
+        # V2L: cut-off SoC (extras.py, slow) and live output from the status
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_discharge_limit",
+                "V2L Discharge Limit",
+                lambda d: (d.get("dischargeLimit") or {}).get("soc"),
+                PERCENTAGE,
+                SensorDeviceClass.BATTERY,
+                None,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_output_voltage",
+                "V2L Output Voltage",
+                lambda d: _as_number(_ev_status(d).get("disChargeUAct")),
+                UnitOfElectricPotential.VOLT,
+                SensorDeviceClass.VOLTAGE,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_output_current",
+                "V2L Output Current",
+                lambda d: _as_number(_ev_status(d).get("disChargeIAct")),
+                UnitOfElectricCurrent.AMPERE,
+                SensorDeviceClass.CURRENT,
+            )
+        )
+        entities.append(
+            ZeekrSensor(
+                coordinator,
+                vin,
+                "v2l_output_power",
+                "V2L Output Power",
+                _v2l_power_kw,
+                UnitOfPower.KILO_WATT,
+                SensorDeviceClass.POWER,
+            )
+        )
 
     async_add_entities(entities)
+
+
+def _ev_status(data: dict) -> dict:
+    return (data.get("additionalVehicleStatus") or {}).get(
+        "electricVehicleStatus"
+    ) or {}
+
+
+def _v2l_power_kw(data: dict) -> float | None:
+    """V2L output power = discharge volts x amps, in kW."""
+    ev = _ev_status(data)
+    volts = _as_number(ev.get("disChargeUAct"))
+    amps = _as_number(ev.get("disChargeIAct"))
+    if volts is None or amps is None:
+        return None
+    return round(volts * amps / 1000, 2)
 
 
 class ZeekrSensor(CoordinatorEntity, SensorEntity):
@@ -704,7 +948,8 @@ class ZeekrAPIStatusSensor(CoordinatorEntity, SensorEntity):
                         )
                         x_vins[vin] = encrypted_vin
                     attrs["x_vins"] = x_vins
-                except Exception as e:
+                except (AttributeError, TypeError, ValueError) as e:
+                    # Missing key/IV (None), wrong key length or bad input.
                     _LOGGER.error("Failed to generate X-VIN: %s", e)
         return attrs
 
@@ -803,7 +1048,7 @@ class ZeekrVehicleStatusSensor(CoordinatorEntity, SensorEntity):
 
     _attr_has_entity_name = True
 
-    _STATUS_MAP = {
+    _STATUS_MAP: ClassVar[dict[str, str]] = {
         "0": "Deep Sleep",
         "1": "Parked",
         "2": "Unlocked",
@@ -846,7 +1091,7 @@ class ZeekrEngineStatusSensor(CoordinatorEntity, SensorEntity):
 
     _attr_has_entity_name = True
 
-    _STATUS_MAP = {
+    _STATUS_MAP: ClassVar[dict[str, str]] = {
         "engine-off": "Parked",
         "engine-running": "Driving",
         "ready": "Ready",
@@ -890,7 +1135,7 @@ class ZeekrGearSensor(CoordinatorEntity, SensorEntity):
     # drivingBehaviourStatus.gearAutoStatus. All four codes were observed on a
     # 7X by selecting each gear and polling. The sibling field
     # transimissionGearPostion stays blank in every gear.
-    _GEAR_MAP = {
+    _GEAR_MAP: ClassVar[dict[str, str]] = {
         "0": "Park",
         "1": "Reverse",
         "2": "Neutral",
@@ -946,13 +1191,10 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
     def native_value(self):
         """Return number of loaded trips."""
         data = self.coordinator.data.get(self.vin, {})
-        journey_log = data.get("journeyLog", {})
-        # The API sometimes returns {"data": null} (e.g. zero trips on record)
-        # instead of omitting the key or returning []. dict.get(key, default)
-        # only applies the default when the key is *absent*, so an explicit
-        # null still comes back as None here and len(None) raises TypeError.
-        # Match the same "or []" guard already used by _latest_journey_trip().
-        trips = journey_log.get("data") or []
+        # journey_trips() tolerates both the documented ``list`` shape and the
+        # ``data`` nesting seen live, and returns [] for an explicit null or a
+        # missing key, so len() is always safe.
+        trips = journey_trips(data.get("journeyLog"))
         return len(trips)
 
     @property
@@ -968,7 +1210,7 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
         """
         data = self.coordinator.data.get(self.vin, {})
         journey_log = data.get("journeyLog", {})
-        trips_raw = journey_log.get("data", [])
+        trips_raw = journey_trips(journey_log)
 
         if not trips_raw:
             return {}
@@ -1021,11 +1263,76 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
                 break
             trips.append(entry)
 
-        return {
+        attributes = {
             "vin": self.vin,
             "trips": trips,
             "displayed_trips": len(trips),
             "total_trips": journey_log.get("total", 0),
+        }
+        # Present only when the data came from a manual owner-account pull, so
+        # the dashboard can show how fresh the (otherwise owner-gated) trips are.
+        owner_pulled_at = data.get("journeyLogOwnerPulledAt")
+        if owner_pulled_at:
+            attributes["owner_pulled_at"] = owner_pulled_at
+        return attributes
+
+    @property
+    def device_info(self):
+        """Return device info."""
+        return {
+            "identifiers": {(DOMAIN, self.vin)},
+            "name": f"Zeekr {self.vin}",
+            "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrPlacesSensor(CoordinatorEntity, SensorEntity):
+    """Places the car parks and how long it spends at each.
+
+    Derived from the journey log (trip end-points + times) via
+    places.compute_places — no GPS trackpoints needed. State is the number of
+    distinct places; the ``places`` attribute lists them (most dwell first),
+    trimmed to HA's attribute budget with ``shown_places`` vs ``total_places``.
+    Empty until an owner journey pull has populated the trip history.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        super().__init__(coordinator)
+        self.vin = vin
+        self._attr_name = "Places"
+        self._attr_unique_id = f"{vin}_places"
+        self._attr_icon = "mdi:map-marker-radius"
+
+    def _places(self) -> list[dict]:
+        data = self.coordinator.data.get(self.vin, {})
+        return compute_places(journey_trips(data.get("journeyLog")))
+
+    @property
+    def native_value(self):
+        """Number of distinct places found in the journey history."""
+        return len(self._places())
+
+    @property
+    def extra_state_attributes(self):
+        """Per-place dwell stats, biggest first, trimmed to the attr budget."""
+        places = self._places()
+        if not places:
+            return {}
+        shown: list[dict] = []
+        used = 0
+        for place in places:
+            size = len(str(place))
+            if shown and used + size > _JOURNEY_LOG_ATTR_BUDGET:
+                break
+            shown.append(place)
+            used += size
+        return {
+            "vin": self.vin,
+            "places": shown,
+            "shown_places": len(shown),
+            "total_places": len(places),
         }
 
     @property
@@ -1035,4 +1342,214 @@ class ZeekrJourneyLogSensor(CoordinatorEntity, SensorEntity):
             "identifiers": {(DOMAIN, self.vin)},
             "name": f"Zeekr {self.vin}",
             "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrLastRouteSensor(CoordinatorEntity, SensorEntity):
+    """The last owner-pulled trip route (GPS trackpoints), for mapping.
+
+    State is the number of points in the most recent route pulled via the
+    ``pull_owner_trackpoints`` service; the attributes carry the points
+    (downsampled to the attribute budget) and a GeoJSON LineString a map/path
+    card can render. Empty until a route has been pulled.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        super().__init__(coordinator)
+        self.vin = vin
+        self._attr_name = "Last Route"
+        self._attr_unique_id = f"{vin}_last_route"
+        self._attr_icon = "mdi:map-marker-distance"
+
+    @property
+    def native_value(self):
+        """Number of points in the last pulled route, or None."""
+        route = self.coordinator.last_route(self.vin)
+        return route.get("count") if isinstance(route, dict) else None
+
+    @property
+    def extra_state_attributes(self):
+        """The route points (downsampled to budget) and a GeoJSON LineString."""
+        route = self.coordinator.last_route(self.vin)
+        if not isinstance(route, dict) or not route.get("points"):
+            return {}
+        points = route["points"]
+        # Fit within the attribute budget: per-point size varies with the
+        # optional time/speed fields, so shrink the target until the serialized
+        # points + GeoJSON actually fit rather than trusting a fixed count.
+        shown: list = []
+        geojson: dict = {"type": "LineString", "coordinates": []}
+        max_pts = DEFAULT_MAX_ROUTE_POINTS
+        while max_pts >= 2:
+            candidate = downsample(points, max_pts)
+            gj = to_geojson(candidate)
+            if len(str(candidate)) + len(str(gj)) <= _JOURNEY_LOG_ATTR_BUDGET:
+                shown, geojson = candidate, gj
+                break
+            max_pts //= 2
+        return {
+            "vin": self.vin,
+            "trip_id": route.get("trip_id"),
+            "pulled_at": route.get("pulled_at"),
+            "total_points": len(points),
+            "shown_points": len(shown),
+            "points": shown,
+            "geojson": geojson,
+        }
+
+    @property
+    def device_info(self):
+        """Return device info."""
+        return {
+            "identifiers": {(DOMAIN, self.vin)},
+            "name": f"Zeekr {self.vin}",
+            "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrRoutesCachedSensor(CoordinatorEntity, SensorEntity):
+    """How many trip routes are cached for this vehicle.
+
+    State is the count of cached routes; the ``trip_ids`` attribute lists which
+    trips have a route, so the trips page / a dashboard can show coverage and
+    know which trips still need a pull.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        super().__init__(coordinator)
+        self.vin = vin
+        self._attr_name = "Routes Cached"
+        self._attr_unique_id = f"{vin}_routes_cached"
+        self._attr_icon = "mdi:map-check"
+
+    @property
+    def native_value(self):
+        """Number of cached routes for this vehicle."""
+        return len(self.coordinator.cached_routes(self.vin))
+
+    @property
+    def extra_state_attributes(self):
+        """Cached route keys ("<reportTime>_<tripId>"), newest first.
+
+        Trip ids alone repeat across days, so the key pairs them with the
+        report time. Report times are equal-length epoch ms, so a string sort
+        is chronological. Trimmed to stay well under the attribute budget.
+        """
+        routes = self.coordinator.cached_routes(self.vin)
+        if not routes:
+            return {}
+        keys = sorted((str(k) for k in routes), reverse=True)
+        return {"vin": self.vin, "route_keys": keys[:300], "count": len(routes)}
+
+    @property
+    def device_info(self):
+        """Return device info."""
+        return {
+            "identifiers": {(DOMAIN, self.vin)},
+            "name": f"Zeekr {self.vin}",
+            "manufacturer": "Zeekr",
+        }
+
+
+class ZeekrShareExpirySensor(ZeekrSensor):
+    """When this account's share of the car expires (shared accounts only).
+
+    The share record is read from the received-shares list; on an owner
+    account there is none and the sensor stays unknown. Granted functions are
+    exposed as an attribute; owner/recipient personal details are dropped in
+    extras.parse_share_info and never reach HA.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator,
+            vin,
+            "share_expires",
+            "Share Expires",
+            lambda d: (d.get("shareInfo") or {}).get("expiresAt"),
+            None,
+            SensorDeviceClass.TIMESTAMP,
+            None,
+        )
+
+    @property
+    def extra_state_attributes(self):
+        """Granted share functions."""
+        info = (self.coordinator.data or {}).get(self.vin, {}).get("shareInfo")
+        if not info:
+            return None
+        return {"functions": info.get("functions") or []}
+
+
+class ZeekrParkedDrainSensor(ZeekrSensor):
+    """Battery % lost per day while parked (estimated; see drain.py)."""
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator,
+            vin,
+            "parked_battery_drain",
+            "Parked Battery Drain",
+            lambda d: (d.get("parkedDrain") or {}).get("rate"),
+            "%/d",
+            None,
+            SensorStateClass.MEASUREMENT,
+        )
+        self._attr_icon = "mdi:battery-arrow-down-outline"
+
+    @property
+    def extra_state_attributes(self):
+        """How the estimate was measured."""
+        info = (self.coordinator.data or {}).get(self.vin, {}).get("parkedDrain")
+        if not info:
+            return None
+        from datetime import UTC, datetime
+
+        return {
+            "period": info.get("period"),
+            "parked_since": datetime.fromtimestamp(
+                info["since"], tz=UTC
+            ).isoformat(),
+            "hours": info.get("hours"),
+            "soc_drop": info.get("soc_drop"),
+        }
+
+
+class ZeekrLastMessageSensor(ZeekrSensor):
+    """The car's most recent VEHICLE notification (title as state).
+
+    Content, time and the message codes are attributes, so an automation can
+    match on ``code`` (e.g. a sentry/alarm code) while the state stays glanceable.
+    """
+
+    def __init__(self, coordinator: ZeekrCoordinator, vin: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator, vin, "last_vehicle_message", "Last Vehicle Message",
+            lambda d: ((d.get("messageInbox") or {}).get("latest") or {}).get("title"),
+            None, None, None,
+        )
+        self._attr_icon = "mdi:car-info"
+
+    @property
+    def extra_state_attributes(self):
+        """Content, received time and codes of the latest vehicle message."""
+        latest = ((self.coordinator.data or {}).get(self.vin, {})
+                  .get("messageInbox") or {}).get("latest")
+        if not latest:
+            return None
+        time = latest.get("time")
+        return {
+            "content": latest.get("content"),
+            "received": time.isoformat() if time else None,
+            "code": latest.get("code"),
+            "title_code": latest.get("titleCode"),
         }

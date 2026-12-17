@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, CONF_DRIVE_SIDE, DRIVE_SIDE_LHD
+from .const import CONF_DRIVE_SIDE, DOMAIN, DRIVE_SIDE_LHD
 from .coordinator import ZeekrCoordinator
 
 
@@ -29,6 +29,47 @@ def _ac_vent_running(data: dict) -> bool | None:
     if value == "0":
         return False
     return None
+
+
+def _rc_flag(field: str):
+    """remoteControlState "1"/"0" flag -> True/False; anything else unknown."""
+
+    def read(data: dict) -> bool | None:
+        state = (data.get("additionalVehicleStatus") or {}).get(
+            "remoteControlState"
+        )
+        if not isinstance(state, dict):
+            return None
+        value = state.get(field)
+        if str(value) == "1":
+            return True
+        if str(value) == "0":
+            return False
+        return None
+
+    return read
+
+
+def _battery_preheating(data: dict) -> bool | None:
+    ev = (data.get("additionalVehicleStatus") or {}).get(
+        "electricVehicleStatus"
+    ) or {}
+    value = ev.get("hvBatteryPreHeatingActive")
+    if value in (None, ""):
+        return None
+    return str(value).lower() in ("true", "1")
+
+
+# (key, name, remoteControlState field). "0" seen with each mode off.
+RC_MODE_SENSORS = (
+    ("camping_mode", "Camping Mode", "campingModeState"),
+    ("car_wash_mode", "Car Wash Mode", "washCarModeState"),
+    ("visitor_mode", "Visitor Mode", "visitorModeState"),
+    ("panic_alarm", "Panic Alarm", "panicState"),
+    ("overheat_protection_active", "Overheat Protection Active", "overheatState"),
+    ("parking_comfort", "Parking Comfort", "parkingComfortState"),
+    ("trip_recording", "Trip Recording", "journalLogState"),
+)
 
 
 class ZeekrBinarySensor(CoordinatorEntity, BinarySensorEntity):
@@ -203,5 +244,20 @@ async def async_setup_entry(
                     BinarySensorDeviceClass.PROBLEM,
                 )
             )
+
+        for key, name, field in RC_MODE_SENSORS:
+            entities.append(
+                ZeekrBinarySensor(coordinator, vin, key, name, _rc_flag(field))
+            )
+        entities.append(
+            ZeekrBinarySensor(
+                coordinator,
+                vin,
+                "battery_preheating",
+                "Battery Pre-heating",
+                _battery_preheating,
+                BinarySensorDeviceClass.HEAT,
+            )
+        )
 
     async_add_entities(entities)

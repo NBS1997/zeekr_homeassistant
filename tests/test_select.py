@@ -1,14 +1,16 @@
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.zeekr_ev.const import DOMAIN
+from custom_components.zeekr_ev.number import CONFIG_NUMBERS
 from custom_components.zeekr_ev.select import (
     OPTION_LEVEL_2,
     OPTION_OFF,
     ZeekrSeatSelect,
     async_setup_entry,
 )
-from custom_components.zeekr_ev.const import DOMAIN
-from custom_components.zeekr_ev.number import CONFIG_NUMBERS
 
 
 class MockVehicle:
@@ -127,7 +129,7 @@ async def test_seat_select_off_command():
 
 @pytest.mark.asyncio
 async def test_seat_select_rejected_command():
-    select, coordinator, vehicle = _driver_seat_heat(level=0)
+    select, _coordinator, vehicle = _driver_seat_heat(level=0)
     vehicle.do_remote_control.return_value = False
 
     with pytest.raises(HomeAssistantError, match="Failed to set Driver Seat Heat"):
