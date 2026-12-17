@@ -495,6 +495,21 @@ class ZeekrCoordinator(DataUpdateCoordinator):
     ) -> dict:
         """Push a navigation destination to the car (actuates it)."""
         from . import navigation
+        from .heartbeat import send_heartbeat
+
+        # Mark this account as an online device first, as the official app
+        # does continuously. 10 Dec 2026: shared-account sends without it were
+        # accepted and routed but never shown; the same send right after an
+        # app/hb was shown on the head unit.
+        heartbeat_result: dict | None = None
+        if self.command_heartbeat:
+            try:
+                heartbeat_result = await self.hass.async_add_executor_job(
+                    send_heartbeat, self.client, vin
+                )
+                self.record_heartbeat(heartbeat_result)
+            except Exception as err:  # noqa: BLE001 - never block the send
+                _LOGGER.debug("Zeekr heartbeat before send_to_car failed: %s", err)
 
         await self.request_stats.async_inc_request()
         resp = await self.hass.async_add_executor_job(
@@ -507,15 +522,31 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             address,
         )
         if not navigation.is_ok(resp):
+            _LOGGER.warning("Send to car failed for %s: %s", name, resp)
             raise HomeAssistantError(f"Send to car failed: {resp}")
         data = (resp.get("data") if isinstance(resp, dict) else None) or {}
-        return {
+        result = {
             "vin": vin,
             "name": data.get("poiName") or name,
             "latitude": data.get("lat", latitude),
             "longitude": data.get("lon", longitude),
             "message_id": data.get("msgId"),
+            # Which head unit the cloud routed the destination to, and how it
+            # recorded the sender. Returned so a "sent but not shown" report can
+            # be checked without debug logging (which writes the bearer token).
+            "device_id": data.get("deviceId"),
+            "source": data.get("source"),
+            "code": resp.get("code") if isinstance(resp, dict) else None,
+            "heartbeat": heartbeat_result,
         }
+        _LOGGER.info(
+            "Sent destination %r to the car: message_id=%s device_id=%s source=%s",
+            result["name"],
+            result["message_id"],
+            result["device_id"],
+            result["source"],
+        )
+        return result
 
     def _owner_credentials(self) -> tuple[str, str] | None:
         """Return (username, password) for the owner account, if configured."""
