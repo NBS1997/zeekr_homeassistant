@@ -38,7 +38,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 # The per-VIN remote-function list. Sibling ms-* services (status, remote
 # control) all live under the region login server, so the capability service

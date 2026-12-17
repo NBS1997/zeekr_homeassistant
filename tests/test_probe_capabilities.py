@@ -8,7 +8,6 @@ unit-tested here.
 
 from tools.probe_capabilities import extract_codes, has_code, summarize
 
-
 # A capability payload shaped like a real list omits climate/sentry but still
 # advertises seat heating — the shape we expect if the car/market gates the two
 # features out (as opposed to the fetch having failed and returned nothing).
